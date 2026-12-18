@@ -24,7 +24,7 @@ const sizeInput = (k, mm) => `<input type="number" step="${app.doc.units === 'in
 
 function scaleOptions(cur) {
   const list = SCALES.map((s) => [s, scaleLabel(s)]);
-  if (!SCALES.some((s) => Math.abs(s - cur) < 1e-9)) list.push([cur, scaleLabel(cur)]);
+  if (!SCALES.some((s) => Math.abs(s - cur) < 1e-9)) { list.push([cur, scaleLabel(cur)]); list.sort((a, b) => b[0] - a[0]); }
   return list;
 }
 
@@ -554,11 +554,12 @@ export function openHelp() {
       <tr><td><b>Start a drawing</b></td><td>Open model (top left) → pick an angle in 3D → click to place it → move the mouse beside it and click to add lined-up views.</td></tr>
       <tr><td><b>Switch inches / mm</b></td><td>The <b>in | mm</b> switch at the top. Every dimension and the title block update at once.</td></tr>
       <tr><td><b>Edit the title block</b></td><td>Click any box in the title block (bottom right). Its field opens in the panel on the right. "Save as my defaults" fills them in automatically next time.</td></tr>
-      <tr><td><b>See inside (section)</b></td><td>Section view → click through the part (it snaps to circle centers) → click a 2nd point for direction → move to the side to look from → click.</td></tr>
+      <tr><td><b>See inside (section)</b></td><td>Section view → click through the part (near the center it snaps to the exact center line, shown in green) → click a 2nd point for direction → move to the side to look from → click.</td></tr>
       <tr><td><b>Any angle</b></td><td>New view → spin the model or use the step buttons → Place. To change an existing view: select it → "Change angle in 3D…" or ⟲/⟳ 90°.</td></tr>
       <tr><td><b>Shaded view</b></td><td>Select the view → tick Shaded. New lined-up and detail views copy it; section views start without it. Included in PDF and SVG, not DXF.</td></tr>
       <tr><td><b>Hidden / tangent lines</b></td><td>Select the view → tick or untick in the panel. They're only shown when you ask for them.</td></tr>
       <tr><td><b>Dimension</b></td><td>Dimension tool → click a line, circle, arc, or two things → click empty space to place. While placing: ${K('H')} ${K('V')} ${K('A')} direction, ${K('D')} diameter.</td></tr>
+      <tr><td><b>Rounded corners</b></td><td>To measure to the sharp corner from before it was rounded, point the Dimension tool at the rounding until a green X appears, then click. Zoom in if the rounding is small. ${K('S')} switches between that corner and the radius.</td></tr>
       <tr><td><b>Shaft diameter from the side</b></td><td>Dimension the two outside lines, then press ${K('D')} (or tick "Show as diameter").</td></tr>
       <tr><td><b>Tolerance</b></td><td>Select the dimension → Tolerance in the panel.</td></tr>
       <tr><td><b>Between two circles</b></td><td>Dimension → click one circle, then the other → click to place. ${K('E')} switches centers / closest edges / farthest edges. Circles that share a center give the wall thickness. You can also click the top, bottom, left or right point of a circle.</td></tr>

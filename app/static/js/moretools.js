@@ -6,7 +6,7 @@ import {
   toSheet, toModel, viewBox, addAnno, loadParts, locked,
 } from './core.js';
 import { drawAnnotation, dimStrings } from './render.js';
-import { activate, refreshHint, targetFrom, drawTarget, cancelHint, closestOnSeg, pickLeader } from './tools.js';
+import { activate, refreshHint, targetFrom, drawTarget, cancelHint, closestOnSeg, pickLeader, cornersOf } from './tools.js';
 import { loadHoles, holeAt, sameHoles, holeData } from './holes.js';
 import { textW } from './lettering.js';
 import { listFor, sitAngle } from './marks.js';
@@ -138,9 +138,9 @@ function rowTool(kind) {
     const uniq = row.filter((q) => !seen.some((c) => Math.abs(c - q.p[k]) < 1e-5) && seen.push(q.p[k]));
     if (kind === 'ordinate') {
       const at = spread(uniq.map((q) => S(q.p)[k]), app.doc.textHeight * 1.7);
-      return uniq.map((q, i) => ({ ...base, kind: 'ordinate', axis: k ? 'y' : 'x', p0: row[0].p, p: q.p, at: M(at[i], level0) }));
+      return uniq.map((q, i) => ({ ...base, kind: 'ordinate', axis: k ? 'y' : 'x', p0: row[0].p, p: q.p, at: M(at[i], level0), ...cornersOf(q.t) }));
     }
-    const dim = (a, b, lv) => ({ ...base, kind: 'linear', orient: o, p1: a.p, p2: b.p, at: M((S(a.p)[k] + S(b.p)[k]) / 2, level0 + away * lv * step()) });
+    const dim = (a, b, lv) => ({ ...base, kind: 'linear', orient: o, p1: a.p, p2: b.p, at: M((S(a.p)[k] + S(b.p)[k]) / 2, level0 + away * lv * step()), ...cornersOf(a.t, b.t) });
     if (kind === 'baseline') {
       const rows = { '-1': 0, 1: 0 }; // each side of the starting edge stacks up by itself
       const zero = uniq[0];
@@ -172,9 +172,9 @@ function rowTool(kind) {
       const go = picks.length >= need ? '. Then click empty space to place the row' : '';
       return cancelHint(`${ROW[kind].more}${go}${only() ? '' : ' · H / V = measure across / up'}`);
     },
-    move(ev, p) { P = p; hov = targetFrom(pickGeom(p, view() || null)); renderOverlay(); },
+    move(ev, p) { P = p; hov = targetFrom(pickGeom(p, view() || null, 'sharp')); renderOverlay(); },
     down(ev, p) {
-      const q = rowPick(targetFrom(pickGeom(p, view() || null)));
+      const q = rowPick(targetFrom(pickGeom(p, view() || null, 'sharp')));
       if (!q) { if (picks.length >= need) place(p); return true; }
       const had = picks.findIndex((x) => V.dist(x.p, q.p) < 1e-6);
       if (had > 0) picks.splice(had, 1); // clicked again: leave it out

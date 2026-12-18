@@ -117,10 +117,7 @@ export const SCALES = [10, 5, 4, 3, 2, 1.5, 1, 3 / 4, 1 / 2, 3 / 8, 1 / 4, 1 / 5
 
 export function scaleLabel(s) {
   if (Math.abs(s - 1) < 1e-9) return '1 : 1';
-  if (s > 1) {
-    const r = Math.round(s * 4) / 4;
-    return `${+r.toFixed(2)} : 1`;
-  }
+  if (s > 1) return `${+s.toFixed(2)} : 1`;
   const inv = 1 / s;
   if (Math.abs(inv - Math.round(inv)) < 1e-6) return `1 : ${Math.round(inv)}`;
   for (const d of [2, 4, 8, 16]) {

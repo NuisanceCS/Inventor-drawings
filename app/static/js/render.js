@@ -451,6 +451,11 @@ function drawAnno(pen, a, doc, rt, hit, allHits = null) {
   const v = a.view ? doc.views.find((x) => x.id === a.view) : null;
   if (a.view && (!v || !rt.data(v))) return;
   if (a.type === 'dim') {
+    // a corner that was rounded off: both edges carried on to where they cross
+    for (const c of a.corners || []) {
+      const p = toSheet(v, c.p);
+      for (const q of c.ends.map((e) => toSheet(v, e))) if (V.dist(q, p) > 1e-6) pen.line(q, V.add(p, V.mul(V.norm(V.sub(p, q)), 1.2)), 'thin');
+    }
     if (a.kind === 'linear') drawLinear(pen, v, a, doc, hit);
     else if (a.kind === 'radial') drawRadial(pen, v, a, doc, hit);
     else if (a.kind === 'angle') drawAngle(pen, v, a, doc, hit);

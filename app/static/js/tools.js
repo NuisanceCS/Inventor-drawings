@@ -2,7 +2,7 @@
 import { V, V3, sheetSize, BORDER, TB_H, SCALES, frame, rot90, circlePoints, concentric } from './util.js';
 import {
   app, commit, renderAll, renderOverlay, setHint, toast, busy, select, pickGeom, viewAt, annoAt, labelAt,
-  viewById, annoById, fetchProjection, nextLetter, to3D, uid, toSheet, toModel, viewBox, projKey, addView, addAnno,
+  viewById, annoById, fetchProjection, nextLetter, to3D, uid, toSheet, toModel, viewBox, projKey, addView, addAnno, sharps,
 } from './core.js';
 import { drawAnnotation } from './render.js';
 import { pickView } from './viewpicker.js';
@@ -83,6 +83,12 @@ export function hiEdge(pen, v, e, cls = 'hov-edge') {
   pen.polys([e.pts.map((p) => toSheet(v, p))], cls);
 }
 
+/** For a dimension between picks: the rounded-off corners it goes to, so the drawing can show where they are. */
+export const cornersOf = (...ts) => {
+  const list = ts.filter((t) => t?.sharp).map((t) => ({ p: t.p, ends: t.sharp.ends }));
+  return list.length ? { corners: list } : {};
+};
+
 /** Turn a raw pick into a dimensioning target. Edges win unless the cursor is right on a point. */
 export function targetFrom(g) {
   if (!g || (!g.point && !g.edge)) return null;
@@ -91,7 +97,7 @@ export function targetFrom(g) {
     const d = V.dist(g.m, g.point.p);
     // Midpoints never beat the edge they sit on: people click the middle of a line to pick the line.
     const lim = g.point.type === 'mid' ? 0 : g.point.type === 'center' ? 1 : 0.6;
-    if (!g.edge || d <= lim * tol) return { view: g.view, kind: 'point', p: g.point.p, ptype: g.point.type, click: g.m };
+    if (!g.edge || d <= lim * tol) return { view: g.view, kind: 'point', p: g.point.p, ptype: g.point.type, click: g.m, ...(g.point.sharp ? { sharp: g.point.sharp } : {}) };
   }
   const e = g.edge;
   if (!e) return null;
@@ -102,11 +108,62 @@ export function targetFrom(g) {
 
 export function drawTarget(pen, k, t, cls = 'hov-edge') {
   if (!t) return;
-  if (t.kind === 'point') snapPoint(pen, k, { type: t.ptype }, toSheet(t.view, t.p));
+  if (t.sharp) {
+    const p = toSheet(t.view, t.p), r = 5 * k;
+    for (const q of t.sharp.ends) pen.line(toSheet(t.view, q), p, 'snap-center');
+    pen.line([p[0] - r, p[1] - r], [p[0] + r, p[1] + r], 'snap-center');
+    pen.line([p[0] - r, p[1] + r], [p[0] + r, p[1] - r], 'snap-center');
+  } else if (t.kind === 'point') snapPoint(pen, k, { type: t.ptype }, toSheet(t.view, t.p));
   else hiEdge(pen, t.view, t.e, cls);
 }
 
-export function cancelHint(extra = '') { return `${extra}  ·  Esc or right-click to cancel`; }
+/**
+ * Where a cut should pass: the center line of a round shape seen from the side, or the middle of the part, when the
+ * mouse is near one (there is no line on the drawing to click there); else circle centers, line ends and midpoints.
+ */
+function cutTarget(P, onlyView) {
+  const g = pickGeom(P, onlyView);
+  if (!g) return null;
+  const v = g.view, m = g.m, data = app.rt.data(v);
+  const t = g.point ? { view: v, kind: 'point', p: g.point.p, ptype: g.point.type, click: m } : targetFrom(g);
+  if (t?.kind === 'circle' || !data?.middle || v.kind === 'detail') return t;
+  const tol = (11 * (app.vb.w / (document.getElementById('sheet').clientWidth || 1))) / v.scale;
+  const [x0, y0, x1, y1] = data.bounds, room = 8 / v.scale;
+  const near = (p, d, t0, t1) => {
+    const w = V.sub(m, p), s = V.dot(w, d), off = Math.abs(V.cross(d, w));
+    return off <= tol && s >= t0 - room && s <= t1 + room ? { view: v, kind: 'axis', p: V.add(p, V.mul(d, s)), d, off } : null;
+  };
+  let c = null;
+  for (const a of data.axes) {
+    const n = near(a.p, a.d, a.t[0], a.t[1]);
+    if (n && (!c || n.off < c.off - 1e-6)) c = n;
+  }
+  if (!c) {
+    // a round part seen from its end is centered on its circle, even when something sticks out on one side
+    const big = data.edges.filter((e) => e.type === 'circle' && e.r * 4 >= Math.max(x1 - x0, y1 - y0)).sort((a, b) => b.r - a.r)[0];
+    const o = big ? big.center : data.middle;
+    const all = [near(o, [1, 0], x0 - o[0], x1 - o[0]), near(o, [0, 1], y0 - o[1], y1 - o[1])].filter(Boolean).sort((a, b) => a.off - b.off);
+    if (all[0]) c = { ...all[0], middle: !big };
+  }
+  if (!c) return t;
+  if (t?.kind === 'point') {
+    const on = Math.abs(V.cross(c.d, V.sub(t.p, c.p)));
+    if (on < 1e-6) return { ...c, p: t.p };
+    if (V.dist(t.p, m) < c.off * 0.5) return t;
+  }
+  return c;
+}
+
+/** Draws the center line a cut is about to follow, right across the view. */
+function drawAxis(pen, k, t) {
+  const [x0, y0, x1, y1] = app.rt.data(t.view).bounds;
+  const ts = [[x0, y0], [x1, y0], [x0, y1], [x1, y1]].map((q) => V.dot(V.sub(q, t.p), t.d));
+  const m = 4 / t.view.scale, at = (s) => toSheet(t.view, V.add(t.p, V.mul(t.d, s)));
+  pen.line(at(Math.min(...ts) - m), at(Math.max(...ts) + m), 'snap-axis');
+  pen.circle(toSheet(t.view, t.p), 4 * k, 'snap-center');
+}
+
+export function cancelHint(extra = '') { return `${extra.replace(/[\s·]+$/, '')}  ·  Esc or right-click to cancel`; }
 
 // ------------------------------------------------------------------ select / move
 function selectTool() {
@@ -337,8 +394,12 @@ function projectedTool(opts) {
 
 // ------------------------------------------------------------------ section views
 function sectionTool() {
-  let parent = null, p1 = null, p2 = null, line = null, cand = null, hov = null, P = null, token = 0;
+  let parent = null, p1 = null, p2 = null, line = null, cand = null, hov = null, P = null, token = 0, axis = null;
   const constrain = (a, b, free) => {
+    if (axis) { // started on a center line: stay on it when heading roughly along it
+      const w = V.sub(b, a), s = V.dot(w, axis.d);
+      if (Math.abs(V.cross(axis.d, w)) <= Math.abs(s) * (free ? 0.05 : 0.25)) return V.add(a, V.mul(axis.d, s));
+    }
     if (free) return b;
     return Math.abs(b[0] - a[0]) >= Math.abs(b[1] - a[1]) ? [b[0], a[1]] : [a[0], b[1]];
   };
@@ -352,17 +413,19 @@ function sectionTool() {
   return {
     name: 'section',
     hint: () => {
-      if (!parent) return cancelHint('Click a point on a view where the cut should pass (snaps to circle centers, ends, midpoints)');
-      if (!line) return cancelHint('Click a second point to set the cut direction. Hold Shift for any angle');
+      if (!parent && hov?.kind === 'axis') return cancelHint(hov.middle ? 'Exactly in the middle of the part. Click to cut here' : 'Exactly on the center line. Click to cut here');
+      if (!parent) return cancelHint('Click where the cut should pass. Near the center it snaps to the exact center line; also to circle centers, line ends and midpoints');
+      if (!line) return cancelHint(`${axis ? 'On center. ' : ''}Click a second point to set the cut direction. Hold Shift for any angle`);
       return cancelHint('Move to the side you want to look from and click to place the section view');
     },
     move(ev, p) {
       P = p;
       if (!line) {
-        hov = targetFrom(pickGeom(p, parent));
+        hov = cutTarget(p, parent);
+        refreshHint();
         if (!parent && !hov) { const v = viewAt(p, 0); app.hover = v ? { type: 'view', id: v.id } : null; } else app.hover = null;
         if (parent && p1) {
-          const m = hov && hov.kind === 'point' ? hov.p : toModel(parent, p);
+          const m = hov && (hov.kind === 'point' || hov.kind === 'axis') ? hov.p : toModel(parent, p);
           p2 = constrain(p1, m, ev.shiftKey);
         }
         renderOverlay();
@@ -391,8 +454,9 @@ function sectionTool() {
         if (!g) return true;
         parent = g.view;
         if (parent.kind === 'detail') { toast('Cut the original view, not the detail view.'); parent = null; return true; }
-        const t = targetFrom(g);
-        p1 = t && t.kind === 'point' ? t.p : t && t.kind === 'circle' ? t.center : g.m;
+        const t = cutTarget(p);
+        axis = t?.kind === 'axis' ? t : null;
+        p1 = t?.kind === 'point' || axis ? t.p : t?.kind === 'circle' ? t.center : g.m;
         p2 = p1;
         refreshHint();
         return true;
@@ -425,7 +489,7 @@ function sectionTool() {
     },
     overlay(pen, k) {
       if (!line) {
-        drawTarget(pen, k, hov);
+        if (hov?.kind === 'axis') { if (!parent) drawAxis(pen, k, hov); } else drawTarget(pen, k, hov);
         if (parent && p1 && p2) {
           const [a, b] = V.dist(p1, p2) > 1e-9 ? extend(p1, p2) : [p1, p1];
           pen.line(toSheet(parent, a), toSheet(parent, b), 'sec');
@@ -531,7 +595,7 @@ function dimTool() {
   function build(m) {
     const [a, b] = picks;
     const v = view();
-    const base = { type: 'dim', view: v.id, at: m, tol: { type: 'none' } };
+    const base = { type: 'dim', view: v.id, at: m, tol: { type: 'none' }, ...cornersOf(a, b) };
     if (!b) {
       if (a.kind === 'line') return { ...base, kind: 'linear', p1: a.a, p2: a.b, orient: lock || autoOrient(a.a, a.b, m), dia };
       if (a.kind === 'circle') {
@@ -582,18 +646,30 @@ function dimTool() {
     return { ...base, kind: 'angle', vertex, d1: u1, d2: u2, L1: span(a, u1), L2: span(b, u2) };
   }
 
+  /** The last pick the other way: a rounding instead of the corner it replaced, or back. Null if it isn't either. */
+  const swapped = () => {
+    const t = picks[picks.length - 1];
+    if (t?.sharp) return { view: t.view, kind: 'circle', center: t.sharp.e.center, r: t.sharp.e.r, full: false, click: t.click, e: t.sharp.e };
+    const s = t?.kind === 'circle' && !t.full && sharps(t.view).find((x) => x.e === t.e);
+    return s ? { view: t.view, kind: 'point', p: s.p, ptype: 'sharp', click: t.click, sharp: s } : null;
+  };
+  const swapHint = () => (swapped() ? `S = use the ${picks[picks.length - 1].sharp ? 'rounding (radius)' : 'sharp corner from before it was rounded'} · ` : '');
+
   const tool = {
     name: 'dim',
     hint: () => {
+      if (!picks.length && hov?.sharp) return 'The sharp corner from before it was rounded. Click to measure from here';
       if (!picks.length) return 'Click a line (length), circle (diameter), arc (radius), or a point. Two circles, lines or points = distance between them. Circles also snap at top, bottom, left and right';
-      if (!pending) return cancelHint('Click a second point or line');
+      if (!pending) return cancelHint(`Click a second point or line. ${swapHint()}`);
       const extra = pending.kind === 'linear' && pending.orient !== 'n' ? 'H / V / A = horizontal, vertical, aligned · D = add Ø · ' : pending.kind === 'radial' ? 'D = switch diameter / radius · ' : '';
       const more = pending.circ && !concentric(pending.circ) ? `E = measure ${{ center: 'closest edges', near: 'farthest edges', far: 'centers' }[pending.span]} · ` : '';
-      return cancelHint(`${picks.length > 1 ? 'Click to place it' : 'Click empty space to place it, or click a second thing to measure between'}. ${more}${extra}`);
+      return cancelHint(`${picks.length > 1 ? 'Click to place it' : 'Click empty space to place it, or click a second thing to measure between'}. ${swapHint()}${more}${extra}`);
     },
     move(ev, p) {
       P = p;
+      const was = hov?.sharp;
       hov = picks.length > 1 ? null : targetFrom(pickGeom(p, view() || null, true));
+      if (was !== hov?.sharp) refreshHint();
       if (picks.length && pending !== undefined) {
         const m = toModel(view(), p);
         pending = build(m);
@@ -629,6 +705,14 @@ function dimTool() {
     },
     key(ev) {
       const k = ev.key.toLowerCase();
+      const other = k === 's' && !ev.ctrlKey && picks.length ? swapped() : null;
+      if (other) {
+        picks[picks.length - 1] = other;
+        pending = build(P ? toModel(view(), P) : other.click);
+        refreshHint();
+        renderOverlay();
+        return true;
+      }
       if (!pending) return false;
       if (pending.kind === 'linear' && pending.orient !== 'n' && ['h', 'v', 'a'].includes(k)) {
         lock = k;
@@ -733,7 +817,7 @@ export function pickLeader(p, noteId = null, partOnly = false) {
   const a = partOnly ? null : annoAt(p);
   if (a && a.type === 'dim') return { leader: { anno: a.id }, dim: a };
   if (a && a.id === noteId) return null;
-  const t = targetFrom(pickGeom(p, null, true));
+  const t = targetFrom(pickGeom(p, null, 'quad'));
   if (!t) return null;
   const pt = t.kind === 'point' ? t.p : t.kind === 'circle' ? V.add(t.center, V.mul(V.norm(V.sub(t.click, t.center)), t.r)) : closestOnSeg(t.click, t.a, t.b);
   // which way the surface runs there, for symbols that stand on it

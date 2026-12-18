@@ -26,7 +26,7 @@ from OCP.BRepMesh import BRepMesh_IncrementalMesh
 from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakePrism
 from OCP.BRepTools import BRepTools_WireExplorer
 from OCP.GCPnts import GCPnts_QuasiUniformDeflection
-from OCP.GeomAbs import GeomAbs_Circle, GeomAbs_Line, GeomAbs_Plane
+from OCP.GeomAbs import GeomAbs_Circle, GeomAbs_Cone, GeomAbs_Cylinder, GeomAbs_Line, GeomAbs_Plane
 from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt, gp_Vec
 from OCP.HLRAlgo import HLRAlgo_Projector
 from OCP.HLRBRep import HLRBRep_Algo, HLRBRep_HLRToShape
@@ -137,6 +137,23 @@ def load_step(path: str, props: dict, source: str, model_id: str | None = None) 
 
 # ---------------------------------------------------------------- edges -> 2D
 
+def _as_arc(ad, t0, t1):
+    """(center, radius) if a general curve is really a piece of a circle, as the outline of a rounding often is."""
+    ps = []
+    for i in range(9):
+        p = ad.Value(t0 + (t1 - t0) * i / 8)
+        ps.append((p.X(), p.Y()))
+    (ax, ay), (bx, by), (cx, cy) = ps[0], ps[4], ps[8]
+    qx, qy, wx, wy = bx - ax, by - ay, cx - ax, cy - ay
+    k = 2 * (qx * wy - qy * wx)
+    if abs(k) < 1e-9 or math.hypot(wx, wy) < 1e-6:
+        return None
+    q2, w2 = qx * qx + qy * qy, wx * wx + wy * wy
+    c = (ax + (wy * q2 - qy * w2) / k, ay + (qx * w2 - wx * q2) / k)
+    r = math.dist(c, ps[0])
+    return ([c[0], c[1]], r) if max(abs(math.dist(c, p) - r) for p in ps) < 2e-4 else None
+
+
 def _edge_record(edge, kind, defl):
     try:
         BRepLib.BuildCurves3d_s(edge, 1e-5)
@@ -176,6 +193,11 @@ def _edge_record(edge, kind, defl):
             if dev < max(1e-4, L * 1e-5):
                 rec["type"] = "line"
                 rec["pts"] = [pts[0], pts[-1]]
+            else:
+                arc = _as_arc(ad, t0, t1)
+                if arc:
+                    rec["type"] = "arc"
+                    rec["center"], rec["r"] = arc
         elif len(pts) > 2:
             return rec
         else:
@@ -314,6 +336,66 @@ def _face_loops_2d(face, right, up, defl):
     return loops
 
 
+# ---------------------------------------------------------------- center lines
+
+def _round_axes(model: Model) -> list[dict]:
+    """The axis of every round shape in the model: a point, a direction, where it starts and ends, its largest radius."""
+    if hasattr(model, "axes"):
+        return model.axes
+    found = []
+    exp = TopExp_Explorer(model.shape, TopAbs_FACE)
+    while exp.More():
+        s = BRepAdaptor_Surface(TopoDS.Face(exp.Current()), True)
+        exp.Next()
+        if s.GetType() not in (GeomAbs_Cylinder, GeomAbs_Cone):
+            continue
+        ax = (s.Cylinder() if s.GetType() == GeomAbs_Cylinder else s.Cone()).Axis()
+        p = [ax.Location().X(), ax.Location().Y(), ax.Location().Z()]
+        d = [ax.Direction().X(), ax.Direction().Y(), ax.Direction().Z()]
+        a = next((a for a in found if math.hypot(*_cross(a["d"], d)) < 1e-6
+                  and math.hypot(*_cross(a["d"], [p[i] - a["p"][i] for i in range(3)])) < 1e-4), None)
+        if not a:
+            a = {"p": p, "d": d, "r": 0.0, "spans": []}
+            found.append(a)
+        ts = []
+        for v in (s.FirstVParameter(), s.LastVParameter()):
+            q = s.Value(s.FirstUParameter(), v)
+            w = [q.X() - a["p"][0], q.Y() - a["p"][1], q.Z() - a["p"][2]]
+            t = _dot(w, a["d"])
+            ts.append(t)
+            a["r"] = max(a["r"], math.sqrt(max(0.0, _dot(w, w) - t * t)))
+        a["spans"].append((min(ts), max(ts), s.LastUParameter() - s.FirstUParameter()))
+    model.axes = []
+    for a in found:
+        covered, end = 0.0, -math.inf
+        for t0, t1, _ in sorted(a["spans"]):
+            covered += max(0.0, t1 - max(t0, end))
+            end = max(end, t1)
+        # rounded corners go a quarter of the way round; a shaft or hole at least half
+        if covered > 1e-9 and sum((t1 - t0) * turn for t0, t1, turn in a["spans"]) / covered > 0.9 * math.pi:
+            model.axes.append({"p": a["p"], "d": a["d"], "r": a["r"], "t": [min(s[0] for s in a["spans"]), end]})
+    return model.axes
+
+
+def _center_lines(model: Model, right, up, eye) -> list[dict]:
+    """The axes that lie flat in a view, in its 2D coordinates."""
+    out = []
+    for a in _round_axes(model):
+        if abs(_dot(a["d"], eye)) > 1e-6:
+            continue
+        d = _norm([round(_dot(a["d"], right), 12), round(_dot(a["d"], up), 12), 0.0])[:2]
+        out.append({"p": [_dot(a["p"], right), _dot(a["p"], up)], "d": d, "r": a["r"], "t": a["t"]})
+    return out
+
+
+def _middle(model: Model, right, up, bounds) -> list[float]:
+    """The middle of the outline. Square to the model it comes from the exact size, else from the drawn lines."""
+    if all(abs(c) < 1e-9 or abs(abs(c) - 1) < 1e-9 for c in [*right, *up]):
+        b = model.bbox
+        return [round(_dot([(b[i] + b[i + 3]) / 2 for i in range(3)], v), 6) for v in (right, up)]
+    return [(bounds[0] + bounds[2]) / 2, (bounds[1] + bounds[3]) / 2]
+
+
 # ---------------------------------------------------------------- projection
 
 def project(model: Model, eye, up, hidden=True, tangent=True, section=None) -> dict:
@@ -362,6 +444,7 @@ def project(model: Model, eye, up, hidden=True, tangent=True, section=None) -> d
         ys = [p[1] for e in edges for p in e["pts"]]
         bounds = [min(xs), min(ys), max(xs), max(ys)] if xs else [0, 0, 0, 0]
         result = {"edges": edges, "hatch": hatch, "bounds": bounds,
+                  "axes": _center_lines(model, right, upv, n), "middle": _middle(model, right, upv, bounds),
                   "frame": {"right": right, "up": upv, "eye": n}}
         model.cache[key] = result
         return result

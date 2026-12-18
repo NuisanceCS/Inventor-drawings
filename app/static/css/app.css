@@ -14,6 +14,8 @@
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); overflow: hidden; }
+body { user-select: none; } /* dragging moves things, it never highlights text; typing fields still can */
+input, textarea { user-select: text; }
 button, select, input, textarea { font: inherit; color: inherit; }
 button {
   background: var(--panel-2); border: 1px solid var(--line); border-radius: 5px;
@@ -27,6 +29,8 @@ button:disabled { opacity: .45; cursor: default; }
 select, input[type=text], input[type=number], textarea {
   background: #1b1f24; border: 1px solid var(--line); border-radius: 4px; padding: 4px 6px;
 }
+/* full size stands out in the scale lists: bigger above it, smaller below */
+select[data-k="view.scale"] option[value="1"], select[data-scale] option[value="1"] { background: #6b5518; color: #ffe08a; font-weight: 700; }
 input[type=number] { width: 80px; }
 textarea { width: 100%; resize: vertical; }
 label.inline { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
@@ -114,7 +118,7 @@ label.inline { display: inline-flex; align-items: center; gap: 6px; color: var(-
 
 /* sheet svg styles (screen) */
 #sheet .paper { fill: #fff; }
-#sheet .ghost, #sheet .sel-box, #sheet .hov-box, #sheet .hov-edge, #sheet .pick-edge, #sheet .snap, #sheet .snap-center { vector-effect: non-scaling-stroke; }
+#sheet .ghost, #sheet .sel-box, #sheet .hov-box, #sheet .hov-edge, #sheet .pick-edge, #sheet .snap, #sheet .snap-center, #sheet .snap-axis { vector-effect: non-scaling-stroke; }
 #sheet .ghost { fill: rgba(59,142,234,.06); stroke: #3b8eea; stroke-width: 1.2; stroke-dasharray: 6 4; }
 #sheet .sel-box { fill: none; stroke: #3b8eea; stroke-width: 1.5; stroke-dasharray: 5 3; }
 #sheet .hov-box { fill: none; stroke: #f0a030; stroke-width: 1.2; stroke-dasharray: 5 3; }
@@ -122,6 +126,7 @@ label.inline { display: inline-flex; align-items: center; gap: 6px; color: var(-
 #sheet .pick-edge { fill: none; stroke: #3b8eea; stroke-width: 3.5; stroke-linecap: round; opacity: .9; }
 #sheet .snap { fill: #fff; stroke: #0a9a4a; stroke-width: 2; }
 #sheet .snap-center { fill: none; stroke: #0a9a4a; stroke-width: 2; }
+#sheet .snap-axis { fill: none; stroke: #0a9a4a; stroke-width: 2; stroke-dasharray: 18 4 4 4; }
 #sheet .preview { opacity: .75; }
 #sheet .selected-anno * { stroke: #2a7ad8 !important; }
 /* filled things (letters, arrowheads) only change color; an outline would make them look bold */

@@ -380,10 +380,61 @@ export function shownEdges(v) {
   return [...d.edges, ...ringEdges(v)].filter((e) => e.kind !== 'rim' && (v.hidden || !e.kind.startsWith('hidden')) && (v.tangent || !e.kind.endsWith('tangent')));
 }
 
+const sharpCache = new WeakMap();
+/**
+ * The corners that were rounded off: where the two straight edges on either side of a rounding would meet.
+ * Each is { p, ends: where the rounding starts and stops, e: the rounding itself }, in the view's model coords.
+ */
+export function sharps(v) {
+  const d = app.rt.data(v);
+  if (!d) return [];
+  const kept = sharpCache.get(d) || sharpCache.set(d, {}).get(d), key = v.hidden ? 'all' : 'seen';
+  if (kept[key]) return kept[key];
+  const edges = d.edges.filter((e) => (e.type === 'line' || e.type === 'arc') && e.kind !== 'rim' && !e.kind.endsWith('tangent') && (v.hidden || !e.kind.startsWith('hidden')));
+  const lines = edges.filter((e) => e.type === 'line'), arcs = edges.filter((e) => e.type === 'arc');
+  const tip = (e, last) => (last ? e.pts[e.pts.length - 1] : e.pts[0]);
+  const meets = (p, q) => V.dist(p, q) < 2e-3;
+  /** Which way an arc is heading as it leaves through one of its ends. */
+  const heading = (e, last) => {
+    const p = tip(e, last), t = V.perp(V.norm(V.sub(p, e.center)));
+    return V.dot(t, V.sub(p, last ? e.pts[e.pts.length - 2] : e.pts[1])) < 0 ? V.mul(t, -1) : t;
+  };
+  /** What a rounding runs into at one end: { p, u } of the straight edge, u leading away from the rounding. */
+  const side = (e, last, seen = [e]) => {
+    const p = tip(e, last), t = heading(e, last);
+    for (const l of lines) {
+      const flip = meets(l.pts[1], p);
+      if (!flip && !meets(l.pts[0], p)) continue;
+      const u = V.norm(V.sub(l.pts[flip ? 0 : 1], l.pts[flip ? 1 : 0]));
+      if (V.dot(u, t) > 0.998) return { p: l.pts[flip ? 1 : 0], u };
+    }
+    for (const c of arcs) {
+      const end = meets(tip(c, true), p);
+      if (seen.includes(c) || (!end && !meets(tip(c, false), p)) || V.dot(heading(c, end), t) > -0.998) continue;
+      if (V.dist(c.center, e.center) < 1e-3 && Math.abs(c.r - e.r) < 1e-3) return side(c, !end, [...seen, c]); // same rounding in two pieces
+      return { p, u: t }; // straight into another rounding: the edge between them has shrunk to nothing
+    }
+    return null;
+  };
+  const out = [];
+  for (const e of arcs) {
+    if (meets(tip(e, false), tip(e, true))) continue;
+    const a = side(e, false), b = a && side(e, true);
+    if (!b) continue;
+    const den = V.cross(a.u, b.u), w = V.sub(b.p, a.p);
+    if (Math.abs(den) < 0.01) continue;
+    const s = -V.cross(w, b.u) / den, r = -V.cross(w, a.u) / den; // how far back along each edge they cross
+    if (s <= 0 || r <= 0 || Math.max(s, r) > 4 * V.len(w)) continue;
+    out.push({ p: V.sub(a.p, V.mul(a.u, s)), ends: [a.p, b.p], e });
+  }
+  return (kept[key] = out);
+}
+
 /**
  * Finds the snap point / edge under the cursor.
  * Returns { view, point: {p, type}, edge } (model coords of that view) or null.
- * quads: also snap to the top, bottom, left and right points of circles and arcs.
+ * quads: 'quad' also snaps to the top, bottom, left and right points of circles and arcs, 'sharp' to the corners
+ * that were there before they were rounded, true to both.
  */
 export function pickGeom(P, onlyView = null, quads = false) {
   const v = onlyView || viewAt(P, 4);
@@ -394,10 +445,10 @@ export function pickGeom(P, onlyView = null, quads = false) {
   const inClip = (q) => (v.kind !== 'detail' || V.dist(q, v.detail.c) <= v.detail.r + 1e-9) && !brokenOut(v, q);
   let bestPt = null, bpd = tol;
   let bestEdge = null, bed = tol * 0.8;
-  const consider = (p, type, bias = 0) => {
+  const consider = (p, type, bias = 0, sharp = null) => {
     if (!inClip(p)) return;
     const d = V.dist(m, p) + bias * tol;
-    if (d < bpd) { bpd = d; bestPt = { p, type }; }
+    if (V.dist(m, p) < tol && d < bpd) { bpd = d; bestPt = { p, type, ...(sharp ? { sharp } : {}) }; }
   };
   for (const e of shownEdges(v)) {
     const pts = e.pts;
@@ -409,7 +460,7 @@ export function pickGeom(P, onlyView = null, quads = false) {
       if (e.type === 'line') consider(V.lerp(pts[0], pts[1], 0.5), 'mid', 0.35);
     }
     // on tiny circles the four points would leave no room to click the circle itself
-    if (quads && e.r > tol * 2.5 && (e.type === 'circle' || e.type === 'arc')) {
+    if (quads && quads !== 'sharp' && e.r > tol * 2.5 && (e.type === 'circle' || e.type === 'arc')) {
       for (const q of [[1, 0], [0, 1], [-1, 0], [0, -1]]) {
         const p = V.add(e.center, V.mul(q, e.r));
         if (V.dist(p, m) < tol && (e.type === 'circle' || pts.some((b, i) => i && segDist(p, pts[i - 1], b) < e.r * 0.02))) consider(p, 'quad', 0.1);
@@ -420,6 +471,7 @@ export function pickGeom(P, onlyView = null, quads = false) {
       if (d < bed && inClip(m)) { bed = d; bestEdge = e; }
     }
   }
+  if (quads && quads !== 'quad') for (const s of sharps(v)) consider(s.p, 'sharp', -0.25, s); // ahead of the ends of the rounding
   if (!bestPt && !bestEdge) return { view: v, point: null, edge: null, m };
   return { view: v, point: bestPt, edge: bestEdge, m };
 }

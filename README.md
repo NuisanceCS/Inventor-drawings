@@ -60,12 +60,13 @@ Settings, backups and model copies stay on the computer (`data` and `cache` fold
 | Any sheet size | **Sheet** → **Custom size…**, then type width and height on the right. Settings can make it the default. |
 | Place a view again / of another model | Click empty sheet → **Models in this drawing** → **Place a view**. With no views, a card offers it. |
 | Edit the title block | Click any box in it. The field opens on the right. **Save as my defaults** for next time. |
-| See inside | **Section view** → click through the part (snaps to centers) → 2nd point for direction → pick a side |
+| See inside | **Section view** → click through the part (snaps to the exact center line, shown in green) → 2nd point for direction → pick a side |
 | Any angle | **New view** → spin freely or use the step buttons. Existing view: select → ⟲/⟳ 90° or **Change angle in 3D…** |
 | Shaded view | Select the view → tick **Shaded**. Settings can turn it on for new views. Goes into PDF and SVG, not DXF (lines only) |
 | Hidden / tangent lines | Select the view → tick/untick. Off unless you ask. |
 | Dimension | **Dimension** → click a line, circle, arc, or two things → click empty space. `H` `V` `A` direction, `D` for Ø |
 | Tolerance | Select the dimension → **Tolerance** on the right |
+| Dimension to a rounded corner as if it were sharp | **Dimension** → point at the rounding until a green X shows where the edges would meet → click. `S` switches between that corner and the radius. Works in the rows too |
 | Distance between two circles | **Dimension** → click one circle, then the other → click to place. `E` switches centers / closest edges / farthest edges (or **Measure** on the right). Circles sharing a center give the wall thickness |
 | Dimension from the edge of a circle | Circles snap at their top, bottom, left and right points (diamond marker) |
 | Note | **Note** (`N`) → click where the text goes → type it on the right |
