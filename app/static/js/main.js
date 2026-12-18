@@ -1,5 +1,5 @@
 // App start-up and wiring: top bar, mouse/keyboard, file commands.
-import { SHEETS, sheetSize, api, esc } from './util.js';
+import { SHEETS, sheetSize, api, esc, pageOf, upgradeDoc } from './util.js';
 import {
   app, newDoc, setupCanvas, fit, applyViewBox, renderAll, renderOverlay, screenToSheet, commit, undo, redo,
   resetHistory, ensureAllData, toast, busy, updateTitle, select, setModel, newRt, locked, docName,
@@ -7,7 +7,9 @@ import {
 import { activate, deleteSelection } from './tools.js';
 import { setupPanel, renderPanel, openSettings, openHelp, syncUnitsToggle } from './panel.js';
 import { exportSVG, exportDXF } from './render.js';
-import { setupTabs, addTab, switchTo, removeTab, tabWithPath, tabsLocked, hasUnsaved, finishEditing } from './tabs.js';
+import { setupPages } from './pages.js';
+import { setupTabs, newTab, addTab, switchTo, removeTab, tabWithPath, tabsLocked, finishEditing, stateOf } from './tabs.js';
+import { setupAutosave, saveNow, saveAs, forget, inFile, hasContent, claim } from './autosave.js';
 
 const $ = (s) => document.querySelector(s);
 let modelCounter = 0;
@@ -23,11 +25,11 @@ async function init() {
   const sel = $('#sheet-size');
   sel.innerHTML = Object.entries(SHEETS).map(([k, v]) => `<option value="${k}">${v.label}</option>`).join('') +
     '<option value="custom">Custom size…</option>';
-  sel.value = app.doc.sheet;
+  sel.value = pageOf(app.doc).sheet;
   sel.addEventListener('change', () => {
-    const d = app.doc;
+    const d = pageOf(app.doc);
     if (sel.value === 'custom' && d.sheet !== 'custom') {
-      const cur = sheetSize(d);
+      const cur = sheetSize(app.doc);
       d.sheetW = d.sheetW || cur.w; d.sheetH = d.sheetH || cur.h;
       toast('Type the width and height under Sheet on the right.');
     }
@@ -46,9 +48,12 @@ async function init() {
   }));
   syncUnitsToggle();
 
-  document.querySelectorAll('[data-cmd]').forEach((b) => b.addEventListener('click', () => command(b.dataset.cmd)));
+  document.querySelectorAll('[data-cmd]').forEach((b) => b.addEventListener('click', () => {
+    if (b.closest('.menu-list')) b.blur(); // so the menu closes once the pointer leaves
+    command(b.dataset.cmd);
+  }));
   document.querySelectorAll('[data-tool]').forEach((b) => b.addEventListener('click', () => {
-    if (['projected', 'section', 'detail', 'dim', 'cline', 'cmark', 'note', 'thread'].includes(b.dataset.tool) && !app.doc.views.length) {
+    if (!['select', 'view', 'revtable'].includes(b.dataset.tool) && !app.doc.views.length) {
       toast('Place a view first: Open model, then New view.');
       return;
     }
@@ -61,6 +66,7 @@ async function init() {
   app.renderCard = renderStartCard;
 
   setupPanel();
+  setupPages();
   setupTabs((t) => closeTab(t).catch((e) => { busy(false); toast(e.message, true); }));
   setupMouse();
   setupKeys();
@@ -75,11 +81,22 @@ async function init() {
     app.vb.h = s.clientHeight * k;
     applyViewBox();
   });
-  const ping = () => fetch('/api/ping').catch(() => {});
-  ping();
-  setInterval(ping, 15000);
-  window.addEventListener('beforeunload', (e) => { if (app.tabs.some(hasUnsaved)) { e.preventDefault(); e.returnValue = ''; } });
+  setupAutosave({ saveCopy: () => command('save-as'), openVersion: (path, name) => locked(() => loadDrawing({ path, as: name })) });
+  await bringBack();
   listenForFiles();
+}
+
+/** Drawings that never got a file, and after a refresh the files that were open. */
+async function bringBack() {
+  const open = JSON.parse(sessionStorage.getItem('open') || '[]');
+  const { drafts } = await api('/api/drafts');
+  let n = 0;
+  for (const draft of drafts) {
+    if (!await claim(draft)) continue; // open in another window
+    try { await loadDrawing({ draft }); n++; } catch (e) { toast(`A drawing that had no file couldn't be read: ${e.message}`, true); }
+  }
+  for (const path of open) { try { await openDrawing(path); } catch (e) { toast(e.message, true); } }
+  if (n && !open.length) toast(`Brought back ${n === 1 ? 'a drawing that has' : `${n} drawings that have`} no file yet. Press Save to choose where to keep ${n === 1 ? 'it' : 'them'}.`);
 }
 
 let cardKey = '';
@@ -175,29 +192,32 @@ async function openModel(path) {
   activate('view', { modelRef: ref });
 }
 
-/** Close a drawing, offering to save it first. */
+/** Close a drawing. Only asks if it has no file yet or its file can't be written. */
 async function closeTab(t) {
   if (tabsLocked()) return;
   finishEditing();
-  if (hasUnsaved(t)) {
+  const s = () => stateOf(t);
+  if (inFile(s()) && s().dirty) await locked(() => saveNow(t));
+  if (inFile(s()) ? s().dirty : (s().draft || s().dirty) && hasContent(s())) {
     switchTo(t); // show what the question is about
-    const answer = await askSave(docName(app));
+    const answer = await askSave(docName(app), inFile(app) ? 'has changes that couldn\'t be saved to its file.' : 'isn\'t in a file yet.');
     if (answer === 'cancel') return;
     if (answer === 'save') {
-      await locked(() => save());
-      if (app.dirty) return; // the save dialog was cancelled
+      await locked(() => save(inFile(app)));
+      if (app.dirty || !inFile(app)) return; // the save dialog was cancelled
     }
   }
+  await forget(t);
   removeTab(t);
 }
 
-function askSave(name) {
+function askSave(name, why) {
   return new Promise((resolve) => {
     const back = document.createElement('div');
     back.className = 'modal-back';
-    back.innerHTML = `<div class="modal" style="width:420px"><header><span>Save before closing?</span></header>
-      <div class="body"><p style="margin:0;line-height:1.5">${esc(name)} has changes that aren't saved.</p></div>
-      <footer><button data-a="cancel">Cancel</button><button class="danger" data-a="discard">Don't save</button><button class="primary" data-a="save">Save</button></footer></div>`;
+    back.innerHTML = `<div class="modal" style="width:420px"><header><span>Keep this drawing?</span></header>
+      <div class="body"><p style="margin:0;line-height:1.5">${esc(name)} ${why}</p></div>
+      <footer><button data-a="cancel">Cancel</button><button class="danger" data-a="discard">Throw away</button><button class="primary" data-a="save">Save to a file…</button></footer></div>`;
     document.getElementById('modal-root').appendChild(back);
     const done = (a) => { back.remove(); resolve(a); };
     back.addEventListener('click', (e) => { const a = e.target.closest('[data-a]')?.dataset.a; if (a) done(a); });
@@ -230,21 +250,25 @@ async function openDrawing(givenPath = null, file = null) {
     toast(`${docName(app)} is already open.`);
     return;
   }
-  await locked(() => loadDrawing(path, file));
+  await locked(() => loadDrawing({ path, file }));
 }
 
-async function loadDrawing(path, file) {
+/** path, or a dropped file, or a draft the app kept. as = open an earlier version as a new drawing by that name. */
+async function loadDrawing({ path = null, file = null, draft = null, as = null }) {
   busy(true, 'Opening drawing…');
   try {
     const res = file
       ? await api('/api/load_dropped', { name: file.name, data: await fileBase64(file) })
-      : await api('/api/load_drawing', { path });
+      : draft ? await api('/api/load_draft', { draft }) : await api('/api/load_drawing', { path });
+    const name = file?.name || as || res.data.draftName || null;
+    delete res.data.draftName;
     const doc = { ...newDoc(app.settings), ...res.data };
-    if (!res.data.sheetW && doc.sheet !== 'custom') { delete doc.sheetW; delete doc.sheetH; }
+    if (!res.data.pages) { delete doc.pages; delete doc.page; }
+    upgradeDoc(doc);
     if (doc.textHeight === 3.2 && doc.units === 'in') doc.textHeight = 3.175; // the old metric default, as an even 1/8 in
     const rt = newRt();
     // droppedName: browsers hide where a dropped file came from
-    addTab(doc, { path, droppedName: file ? file.name : null, rt });
+    addTab(doc, { path: as ? null : path, droppedName: name, draft, sig: as ? null : res.sig, rt });
     if (res.models) {
       // New format: every model comes from the copy saved inside the drawing.
       for (const [ref, r] of Object.entries(res.models)) {
@@ -273,6 +297,7 @@ async function loadDrawing(path, file) {
   updateTitle();
   renderAll();
   renderPanel();
+  if (as) commit(); // an earlier version is a new drawing, kept from the start
   await ensureAllData();
 }
 
@@ -320,22 +345,26 @@ function baseName() {
   return (t.part_number || 'drawing').replace(/[\\/:*?"<>|]/g, '_');
 }
 
-async function save(saveAs = false) {
+/** Into its own file without asking. Only a drawing without a file, or Save as, asks where. */
+async function save(askWhere = false) {
   let path = app.path;
-  if (saveAs || !path || !/\.sdrw$/i.test(path)) {
-    // Older .drawing.json files are saved in the new format (with the models inside) under a new name.
-    const old = path ? path.split(/[\\/]/).pop() : app.droppedName;
-    const name = old ? old.replace(/(\.drawing)?\.(json|sdrw)$/i, '') + '.sdrw' : `${baseName()}.sdrw`;
-    path = (await api('/api/browse', { kind: 'drawing_save', name })).path;
-    if (!path) return;
+  if (!askWhere && inFile(app)) {
+    const r = await saveNow(app.tab, true);
+    updateTitle();
+    document.querySelectorAll('.toast.saved').forEach((t) => t.remove()); // pressing it again and again shows one message
+    if (r) toast(`Saved ${docName(app)}.`).classList.add('saved'); else toast(app.trouble.text, true);
+    return;
   }
-  const model_ids = {};
-  for (const [ref, m] of Object.entries(app.rt.models)) if (m.id) model_ids[ref] = m.id;
+  // Older .drawing.json files are saved in the new format (with the models inside) under a new name.
+  const old = path ? path.split(/[\\/]/).pop() : app.droppedName;
+  const name = old ? old.replace(/(\.drawing)?\.(json|sdrw)$/i, '') + '.sdrw' : `${baseName()}.sdrw`;
+  path = (await api('/api/browse', { kind: 'drawing_save', name })).path;
+  if (!path) return;
+  const other = tabWithPath(path);
+  if (other && other !== app.tab) { toast('That file is open in another tab. Pick another name, or close that tab first.', true); return; }
   busy(true, 'Saving…');
   let r;
-  try { r = await api('/api/save_drawing', { path, data: app.doc, model_ids }); } finally { busy(false); }
-  app.path = path;
-  app.dirty = false;
+  try { r = await saveAs(app.tab, path); } finally { busy(false); }
   updateTitle();
   const n = r.embedded;
   let msg = `Saved ${path.split(/[\\/]/).pop()} (${Math.max(1, Math.round(r.bytes / 1024))} KB, ${n} model${n === 1 ? '' : 's'} inside, checked OK).`;
@@ -346,17 +375,24 @@ async function save(saveAs = false) {
 
 async function exportFile(kind) {
   if (!app.doc.views.length) { toast('Nothing to export yet.'); return; }
-  const { path } = await api('/api/browse', { kind, name: `${baseName()}.${kind}` });
+  // a PDF holds every sheet; SVG and DXF can only hold one, so they get the one on screen
+  const { doc, rt } = app, n = doc.pages.indexOf(pageOf(doc)) + 1, many = doc.pages.length > 1;
+  const { path } = await api('/api/browse', { kind, name: `${baseName()}${many && kind !== 'pdf' ? ` sheet ${n}` : ''}.${kind}` });
   if (!path) return;
-  const sh = sheetSize(app.doc);
+  await ensureAllData(); // every view and its shading must be ready
   busy(true, `Exporting ${kind.toUpperCase()}…`);
   try {
-    if (kind === 'pdf') await api('/api/export_pdf', { path, svg: exportSVG(app.doc, app.rt), width: sh.w, height: sh.h, open: true });
-    else if (kind === 'svg') await api('/api/export_text', { path, text: exportSVG(app.doc, app.rt) });
-    else await api('/api/export_text', { path, text: exportDXF(app.doc, app.rt) });
+    if (kind === 'pdf') await api('/api/export_pdf', { path, pages: pdfPages(doc, rt), open: true });
+    else if (kind === 'svg') await api('/api/export_text', { path, text: exportSVG(doc, rt) });
+    else await api('/api/export_text', { path, text: exportDXF(doc, rt) });
   } finally { busy(false); }
-  toast(`Exported ${path.split(/[\\/]/).pop()}`);
+  toast(`Exported ${path.split(/[\\/]/).pop()}${many ? (kind === 'pdf' ? ` (${doc.pages.length} sheets)` : ` (sheet ${n} only; PDF holds all of them)`) : ''}`);
 }
+
+const pdfPages = (doc, rt) => doc.pages.map((p) => {
+  const d = { ...doc, page: p.id }, sh = sheetSize(d);
+  return { svg: exportSVG(d, rt), width: sh.w, height: sh.h };
+});
 
 // ------------------------------------------------------------------ mouse
 function setupMouse() {
@@ -418,13 +454,31 @@ function setupMouse() {
 }
 
 // ------------------------------------------------------------------ keyboard
+/** Saving while typing in the panel: the field is recorded, which redraws it, and then typing goes on where it was. */
+async function keepingFocus(fn) {
+  const el = document.activeElement, k = el?.closest?.('#props') && el.dataset.k, { selectionStart: a, selectionEnd: b } = el || {};
+  await fn();
+  if (!k || document.activeElement !== document.body) return;
+  const now = document.querySelector(`#props [data-k="${CSS.escape(k)}"]`);
+  now?.focus();
+  if (a != null) try { now?.setSelectionRange(a, b); } catch { /* number fields have no caret position */ }
+}
+
 function setupKeys() {
+  // First in line (capture), so Edge never gets these, even while typing in a field or a dialog.
+  window.addEventListener('keydown', (e) => {
+    const k = e.key.toLowerCase();
+    if (!e.ctrlKey || e.altKey || !(k === 's' || (k === 'n' && !e.shiftKey))) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.repeat || document.querySelector('.modal-back')) return;
+    if (k === 'n') newTab(); else keepingFocus(() => command(e.shiftKey ? 'save-as' : 'save'));
+  }, true);
   window.addEventListener('keydown', (e) => {
     if (e.target.closest && e.target.closest('input, textarea, select, .modal')) return;
     const k = e.key.toLowerCase();
     if (e.ctrlKey && k === 'z') { e.preventDefault(); undo(); return; }
     if (e.ctrlKey && (k === 'y' || (e.shiftKey && k === 'z'))) { e.preventDefault(); redo(); return; }
-    if (e.ctrlKey && k === 's') { e.preventDefault(); command(e.shiftKey ? 'save-as' : 'save'); return; }
     if (e.ctrlKey) return;
     if (app.tool?.key?.(e)) { e.preventDefault(); return; }
     if (k === 'escape') {
@@ -439,6 +493,7 @@ function setupKeys() {
     else if (hasViews && k === 'p') activate('projected');
     else if (hasViews && k === 's') activate('section');
     else if (hasViews && k === 'd') activate('dim');
+    else if (hasViews && k === 'h') activate('hole');
     else if (hasViews && k === 'c') activate('cline');
     else if (hasViews && k === 'n') activate('note');
     else if (hasViews && k === 't') activate('thread');
@@ -446,7 +501,7 @@ function setupKeys() {
 }
 
 // handy for testing from the browser console
-window.drawingStudio = { app, openModel, openDrawing, activate, commit, fit, switchTo };
+window.drawingStudio = { app, openModel, openDrawing, activate, commit, fit, switchTo, pdfPages, exportDXF };
 
 /** Started by double-clicking a .sdrw file: the launcher passes its path as ?open=... */
 async function openFromUrl() {

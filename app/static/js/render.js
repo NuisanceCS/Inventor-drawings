@@ -1,9 +1,15 @@
 // Draws the whole sheet through a "pen" so the same code makes the screen view,
 // the PDF/SVG export and the DXF export.
+import { shadeFor } from './shade.js';
 import {
-  V, SHEETS, sheetSize, BORDER, TB_W, TB_H, titleBlockCells, fmtLength, fmtAngle, fmtNumber,
-  scaleLabel, todayStr, esc,
+  V, sheetSize, BORDER, titleBlockCells, fmtLength, fmtAngle, fmtNumber, scaleLabel, todayStr, esc,
+  pageOf, viewsOn, annosOn, PAGE_FIELDS,
 } from './util.js';
+import { toSheet, toModel, dirToSheet, breaksOf, brokenOut, kept, clipBreaks, clipFill } from './place.js';
+import { textW, drawText } from './lettering.js';
+import { drawMark, isMark } from './marks.js';
+
+export { toSheet, toModel, dirToSheet };
 
 // ------------------------------------------------------------------ line styles
 export const SVG_STYLE = `
@@ -56,13 +62,26 @@ export class SvgPen {
     const tr = rot ? ` transform="rotate(${r3(rot)} ${r3(p[0])} ${r3(p[1])})"` : '';
     this.out.push(`<text class="${cls}" x="${r3(p[0])}" y="${r3(p[1] + dy)}" font-size="${r3(h)}" text-anchor="${anchor}"${bold ? ' font-weight="bold"' : ''}${tr}>${esc(str)}</text>`);
   }
+  /** clip: { c, r } for a circle or { rect: [x, y, w, h] }. Returns the attribute that applies it. */
+  clip(clip) {
+    if (!clip) return '';
+    const id = 'clip' + Math.random().toString(36).slice(2, 10);
+    const [x, y, w, h] = (clip.rect || []).map(r3);
+    this.out.push(`<clipPath id="${id}">${clip.rect ? `<rect x="${x}" y="${y}" width="${w}" height="${h}"/>`
+      : `<circle cx="${r3(clip.c[0])}" cy="${r3(clip.c[1])}" r="${r3(clip.r)}"/>`}</clipPath>`);
+    return ` clip-path="url(#${id})"`;
+  }
   hatch(loops, clip) {
     if (!loops.length) return;
     const d = loops.map((l) => 'M' + l.map((p) => `${r3(p[0])} ${r3(p[1])}`).join('L') + 'Z').join('');
-    if (clip) {
-      const id = 'clip' + Math.random().toString(36).slice(2, 8);
-      this.out.push(`<clipPath id="${id}"><circle cx="${r3(clip.c[0])}" cy="${r3(clip.c[1])}" r="${r3(clip.r)}"/></clipPath><path class="hatch" clip-path="url(#${id})" d="${d}"/>`);
-    } else this.out.push(`<path class="hatch" d="${d}"/>`);
+    this.out.push(`<path class="hatch"${this.clip(clip)} d="${d}"/>`);
+  }
+  /** A view's shaded picture. On screen only its place is marked; shade.js puts the image there. */
+  shade(id, box, url, clip) {
+    const b = box.map(r3);
+    const at = this.clip(clip);
+    this.out.push(this.screen ? `<g data-shade="${id}" data-box="${b.join(' ')}"${at}></g>`
+      : `<g${at}><image x="${b[0]}" y="${b[1]}" width="${b[2]}" height="${b[3]}" preserveAspectRatio="none" href="${url}"/></g>`);
   }
   raw(s) { this.out.push(s); }
   toString() { return this.out.join(''); }
@@ -95,15 +114,11 @@ export class DxfPen {
     this.e.push(`0\nTEXT\n8\n${this.layer(cls)}\n10\n${r3(p[0])}\n20\n${r3(this.y(p[1]))}\n30\n0\n40\n${r3(h)}\n1\n${s}\n50\n${r3(-rot)}\n72\n${ha}\n73\n${va}\n11\n${r3(p[0])}\n21\n${r3(this.y(p[1]))}\n31\n0`);
   }
   hatch() {}
+  shade() {} // DXF is lines only
   toString() { return `0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n${this.e.join('\n')}\n0\nENDSEC\n0\nEOF\n`; }
 }
 
 // ------------------------------------------------------------------ geometry helpers
-export function toSheet(v, p) { return [v.pos[0] + (p[0] - v.anchor[0]) * v.scale, v.pos[1] - (p[1] - v.anchor[1]) * v.scale]; }
-export function toModel(v, q) { return [(q[0] - v.pos[0]) / v.scale + v.anchor[0], -(q[1] - v.pos[1]) / v.scale + v.anchor[1]]; }
-/** model-2D direction -> sheet direction (y flips) */
-export const dirToSheet = (d) => [d[0], -d[1]];
-
 function clipToCircle(pts, c, r) {
   const out = [];
   let cur = [];
@@ -150,6 +165,7 @@ export function dimValue(d) {
     if (d.orient === 'n') return Math.abs(dx * d.dir[0] + dy * d.dir[1]);
     return Math.hypot(dx, dy);
   }
+  if (d.kind === 'ordinate') return Math.abs(d.axis === 'x' ? d.p[0] - d.p0[0] : d.p[1] - d.p0[1]);
   if (d.kind === 'radial') return d.mode === 'dia' ? d.r * 2 : d.r;
   if (d.kind === 'angle') return angleGeom(d, null).deg;
   return 0;
@@ -179,12 +195,6 @@ export function dimStrings(d, doc) {
   return { main };
 }
 
-const textW = (s, h) => {
-  let w = 0;
-  for (const ch of String(s)) w += /[.,:;|il1'!]/.test(ch) ? 0.3 : /[ ]/.test(ch) ? 0.3 : /[MWØ]/.test(ch) ? 0.85 : 0.58;
-  return w * h;
-};
-
 /** Size of a dimension's text block (unrotated). */
 function dimTextSize(s, h) {
   if (s.main !== undefined && s.upper === undefined) return { w: textW(s.main, h) + (s.box ? 1.6 : 0), h };
@@ -199,21 +209,21 @@ function drawDimText(pen, c, s, h, rot = 0) {
   const P = (dx, dy) => [c[0] + dx * ca - dy * sa, c[1] + dx * sa + dy * ca];
   const size = dimTextSize(s, h);
   if (s.main !== undefined && s.upper === undefined) {
-    pen.text(c, s.main, h, 'middle', 'middle', 'txt', false, rot);
+    drawText(pen, c, s.main, h, 'middle', 'middle', 'txt', false, rot);
     if (s.box) {
       const bw = size.w / 2, bh = h * 0.75;
       pen.poly([P(-bw, -bh), P(bw, -bh), P(bw, bh), P(-bw, bh)], 'thin', true);
     }
   } else if (s.main === undefined) { // limits
-    pen.text(P(0, -h * 0.6), s.upper, h, 'middle', 'middle', 'txt', false, rot);
-    pen.text(P(0, h * 0.6), s.lower, h, 'middle', 'middle', 'txt', false, rot);
+    drawText(pen, P(0, -h * 0.6), s.upper, h, 'middle', 'middle', 'txt', false, rot);
+    drawText(pen, P(0, h * 0.6), s.lower, h, 'middle', 'middle', 'txt', false, rot);
   } else { // deviation: main + stacked small
     const sh = h * 0.7;
     const wm = textW(s.main, h);
     const x0 = -size.w / 2;
-    pen.text(P(x0, 0), s.main, h, 'start', 'middle', 'txt', false, rot);
-    pen.text(P(x0 + wm + 0.6, -sh * 0.55), s.upper, sh, 'start', 'middle', 'txt', false, rot);
-    pen.text(P(x0 + wm + 0.6, sh * 0.55), s.lower, sh, 'start', 'middle', 'txt', false, rot);
+    drawText(pen, P(x0, 0), s.main, h, 'start', 'middle', 'txt', false, rot);
+    drawText(pen, P(x0 + wm + 0.6, -sh * 0.55), s.upper, sh, 'start', 'middle', 'txt', false, rot);
+    drawText(pen, P(x0 + wm + 0.6, sh * 0.55), s.lower, sh, 'start', 'middle', 'txt', false, rot);
   }
   const bw = Math.abs(ca) * size.w + Math.abs(sa) * size.h, bh = Math.abs(sa) * size.w + Math.abs(ca) * size.h;
   return { w: bw, h: bh, box: { x0: c[0] - bw / 2, y0: c[1] - bh / 2, x1: c[0] + bw / 2, y1: c[1] + bh / 2 } };
@@ -226,7 +236,7 @@ function drawBelow(pen, c, textH, below, h, hit, rot = 0) {
   let dy = textH / 2 + h * 0.95;
   for (const l of lines) {
     const p = [c[0] - dy * sa, c[1] + dy * ca];
-    pen.text(p, l, h, 'middle', 'middle', 'txt', false, rot);
+    drawText(pen, p, l, h, 'middle', 'middle', 'txt', false, rot);
     const w = textW(l, h), bw = (Math.abs(ca) * w + Math.abs(sa) * h * 1.2) / 2, bh = (Math.abs(sa) * w + Math.abs(ca) * h * 1.2) / 2;
     hit.boxes.push({ x0: p[0] - bw, y0: p[1] - bh, x1: p[0] + bw, y1: p[1] + bh });
     dy += h * 1.45;
@@ -349,6 +359,26 @@ function drawRadial(pen, v, d, doc, hit) {
   }
 }
 
+/** One ordinate: a line from the point out to its distance from the zero edge. */
+function drawOrdinate(pen, v, d, doc, hit) {
+  const h = doc.textHeight;
+  const P = toSheet(v, d.p), T = toSheet(v, d.at);
+  const k = d.axis === 'x' ? 1 : 0; // the line runs up/down for distances across, and sideways for heights
+  const s = Math.sign(T[k] - P[k]) || (k ? -1 : 1);
+  const at = (run, side) => (k ? [side, run] : [run, side]);
+  const run = Math.abs(T[k] - P[k]);
+  const pts = [at(P[k] + s * Math.min(GAP, run), P[1 - k])];
+  if (Math.abs(T[1 - k] - P[1 - k]) > 0.02) pts.push(at(P[k] + s * Math.max(GAP, run - 7), P[1 - k]), at(P[k] + s * Math.max(GAP, run - 2.5), T[1 - k]));
+  pts.push(T);
+  pen.poly(pts, 'thin');
+  for (let i = 1; i < pts.length; i++) hit.segs.push([pts[i - 1], pts[i]]);
+  const str = dimStrings(d, doc), size = dimTextSize(str, h);
+  const tc = at(T[k] + s * (size.w / 2 + 1), T[1 - k]);
+  const rot = k ? -90 : 0;
+  hit.boxes.push(drawDimText(pen, tc, str, h, rot).box);
+  drawBelow(pen, tc, size.h, d.below, h, hit, rot);
+}
+
 /** Which pair of rays (of the two lines) the placement point sits between. */
 export function angleGeom(d, v) {
   const d1 = d.d1, d2 = d.d2;
@@ -424,6 +454,7 @@ function drawAnno(pen, a, doc, rt, hit, allHits = null) {
     if (a.kind === 'linear') drawLinear(pen, v, a, doc, hit);
     else if (a.kind === 'radial') drawRadial(pen, v, a, doc, hit);
     else if (a.kind === 'angle') drawAngle(pen, v, a, doc, hit);
+    else if (a.kind === 'ordinate') drawOrdinate(pen, v, a, doc, hit);
   } else if (a.type === 'cline') {
     const p = toSheet(v, a.p1), q = toSheet(v, a.p2);
     const u = V.norm(V.sub(q, p));
@@ -432,40 +463,20 @@ function drawAnno(pen, a, doc, rt, hit, allHits = null) {
   } else if (a.type === 'cmark') {
     const c = toSheet(v, a.c), R = a.r * v.scale + 2.5;
     centerMark(pen, c, R); hit.segs.push([[c[0] - R, c[1]], [c[0] + R, c[1]]], [[c[0], c[1] - R], [c[0], c[1] + R]]);
-  } else if (a.type === 'note') {
-    const h = a.h || doc.textHeight;
-    const lines = String(a.text || '').split('\n');
-    const w = Math.max(...lines.map((l) => textW(l, h)), 2);
-    const H = lines.length * h * 1.5;
-    lines.forEach((l, i) => pen.text([a.at[0], a.at[1] + i * h * 1.5], l, h, 'start', 'top'));
-    hit.boxes.push({ x0: a.at[0], y0: a.at[1], x1: a.at[0] + w, y1: a.at[1] + H });
-    if (a.leader) {
-      let tgt = null;
-      if (a.leader.at) tgt = a.leader.at; // a bare spot on the sheet
-      else if (a.leader.anno) {
-        // point at the nearest edge of the dimension's text
-        const th = allHits && allHits[a.leader.anno];
-        if (th && th.boxes.length) {
-          const mid = [a.at[0] + w / 2, a.at[1] + H / 2];
-          let best = null, bd = Infinity;
-          for (const b of th.boxes) {
-            const q = [Math.max(b.x0 - 0.8, Math.min(mid[0], b.x1 + 0.8)), Math.max(b.y0 - 0.5, Math.min(mid[1], b.y1 + 0.5))];
-            const dd = V.dist(q, mid);
-            if (dd < bd) { bd = dd; best = q; }
-          }
-          tgt = best;
-        }
-      } else {
-        const lv = doc.views.find((x) => x.id === a.leader.view);
-        if (lv && rt.data(lv)) tgt = toSheet(lv, a.leader.p);
-      }
-      if (tgt) {
-        const left = tgt[0] < a.at[0] + w / 2;
-        const start = [left ? a.at[0] - 1 : a.at[0] + w + 1, a.at[1] + h * 0.75];
-        const knee = [start[0] + (left ? -3 : 3), start[1]];
-        pen.poly([start, knee, tgt], 'thin'); hit.segs.push([start, knee], [knee, tgt]);
-        pen.arrow(tgt, V.sub(tgt, knee));
-      }
+  } else if (isMark(a)) {
+    drawMark(pen, a, doc, rt, hit, allHits);
+  } else if (a.type === 'bcircle') {
+    const c = toSheet(v, a.c), R = a.r * v.scale;
+    pen.circle(c, R, 'cen');
+    for (const h of a.holes) {
+      const q = toSheet(v, h.c), u = V.norm(V.sub(q, c)), e = h.r * v.scale + 2.5;
+      const l = [V.sub(q, V.mul(u, e)), V.add(q, V.mul(u, e))];
+      pen.line(...l, 'thin'); hit.segs.push(l);
+    }
+    if (!(v.cmarks && rt.data(v).edges.some((e) => e.type === 'circle' && e.kind === 'visible' && V.dist(e.center, a.c) < 1e-3))) centerMark(pen, c, 4);
+    for (let i = 0; i < 48; i++) {
+      const [a0, a1] = [i, i + 1].map((k) => (k / 48) * 2 * Math.PI);
+      hit.segs.push([[c[0] + R * Math.cos(a0), c[1] + R * Math.sin(a0)], [c[0] + R * Math.cos(a1), c[1] + R * Math.sin(a1)]]);
     }
   } else if (a.type === 'secline') {
     const P1 = toSheet(v, a.p1), P2 = toSheet(v, a.p2);
@@ -514,19 +525,35 @@ function drawView(pen, v, doc, rt, hits = null) {
   }
   const T = (p) => toSheet(v, p);
   const clip = v.kind === 'detail' ? { c: v.pos, r: v.detail.r * v.scale } : null;
-  const groups = { visible: 'vis', tangent: 'tan', hidden: 'hid', hidden_tangent: 'htan' };
+  const groups = { visible: 'vis', tangent: 'tan', hidden: 'hid', hidden_tangent: 'htan', rim: 'thin' };
   pen.open(`data-view="${v.id}"`);
-  if (data.hatch && data.hatch.length) pen.hatch(data.hatch.map((l) => l.map(T)), clip);
+  const sh = shadeFor(v, doc, rt);
+  if (sh) {
+    const [x0, y0, x1, y1] = sh.region, W = (x1 - x0) * v.scale, H = (y1 - y0) * v.scale;
+    if (!v.breaks?.length) pen.shade(v.id, [...T([x0, y1]), W, H], sh.url, clip);
+    else { // one shifted copy of the picture per remaining piece
+      for (const [xa, xb] of kept(v, 'x')) for (const [ya, yb] of kept(v, 'y')) {
+        const lo = [Math.max(xa, x0), Math.max(ya, y0)], hi = [Math.min(xb, x1), Math.min(yb, y1)];
+        if (lo[0] >= hi[0] || lo[1] >= hi[1]) continue;
+        const m = T([(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2]), w = (hi[0] - lo[0]) * v.scale, h = (hi[1] - lo[1]) * v.scale;
+        const c = [m[0] - w / 2, m[1] - h / 2];
+        pen.shade(v.id, [c[0] - (lo[0] - x0) * v.scale, c[1] - (y1 - hi[1]) * v.scale, W, H], sh.url, { rect: [...c, w, h] });
+      }
+    }
+  }
+  if (data.hatch && data.hatch.length) pen.hatch(data.hatch.flatMap((l) => clipFill(v, l)).map((l) => l.map(T)), clip);
   for (const [kind, cls] of Object.entries(groups)) {
     if (!v.hidden && kind.startsWith('hidden')) continue;
     if (!v.tangent && kind.endsWith('tangent')) continue;
-    let list = data.edges.filter((e) => e.kind === kind).map((e) => e.pts.map(T));
+    let list = data.edges.filter((e) => e.kind === kind).flatMap((e) => clipBreaks(v, e.pts)).map((l) => l.map(T));
     if (clip) list = list.flatMap((pts) => clipToCircle(pts, clip.c, clip.r));
     pen.polys(list, cls);
   }
   if (clip) pen.circle(clip.c, clip.r, 'thin');
+  drawBreakLines(pen, v, data);
   if (v.cmarks) {
     const seen = [];
+    const ringed = doc.annos.flatMap((a) => (a.type === 'bcircle' && a.view === v.id ? a.holes.map((h) => h.c) : [])); // these get marks that point at the ring's center
     for (const e of data.edges) {
       if (e.type !== 'circle' || e.kind !== 'visible') continue;
       const R = e.r * v.scale;
@@ -537,6 +564,7 @@ function drawView(pen, v, doc, rt, hits = null) {
     }
     for (const s of seen) {
       const c = T(s.c);
+      if (brokenOut(v, s.c) || ringed.some((q) => V.dist(q, s.c) < 1e-3)) continue;
       if (clip && V.dist(c, clip.c) > clip.r) continue;
       centerMark(pen, c, s.r * v.scale + 2.5);
     }
@@ -559,6 +587,20 @@ function drawView(pen, v, doc, rt, hits = null) {
     }
   }
   pen.close();
+}
+
+/** Break lines (thin, with a kink) on both sides of every piece broken out of a view. */
+function drawBreakLines(pen, v, data) {
+  if (!v.breaks?.length) return;
+  const [bx0, by0, bx1, by1] = data.bounds;
+  for (const axis of ['x', 'y']) for (const b of breaksOf(v, axis)) for (const at of [b.a, b.b]) {
+    const x = axis === 'x';
+    const p = toSheet(v, x ? [at, by1] : [bx0, at]), q = toSheet(v, x ? [at, by0] : [bx1, at]);
+    const k = x ? 1 : 0; // runs down for x breaks, across for y breaks
+    const side = x ? p[0] : p[1], mid = (p[k] + q[k]) / 2;
+    const at2 = (run, off) => (x ? [side + off, run] : [run, side + off]);
+    pen.poly([at2(p[k] - 3, 0), at2(mid - 1.8, 0), at2(mid - 0.6, 1.4), at2(mid + 0.6, -1.4), at2(mid + 1.8, 0), at2(q[k] + 3, 0)], 'thin');
+  }
 }
 
 // ------------------------------------------------------------------ border + title block
@@ -590,20 +632,22 @@ function drawBorder(pen, doc, screen) {
 }
 
 export function titleValue(doc, key) {
-  const t = doc.title;
+  const pg = pageOf(doc);
+  const t = PAGE_FIELDS.includes(key) ? pg.title || {} : doc.title;
   if (key === 'scale') {
     if (t.scale) return t.scale;
-    const base = doc.views.find((v) => v.kind === 'base');
+    const on = viewsOn(doc);
+    const base = on.find((v) => v.kind === 'base') || on[0];
     return base ? scaleLabel(base.scale) : '';
   }
   if (key === 'size') {
     if (t.size) return t.size;
-    if (doc.sheet !== 'custom') return doc.sheet;
+    if (pg.sheet !== 'custom') return pg.sheet;
     const sh = sheetSize(doc), k = doc.units === 'in' ? 25.4 : 1;
     return `${fmtNumber(sh.w / k, 2)}×${fmtNumber(sh.h / k, 2)}`;
   }
   if (key === 'date') return t.date || todayStr();
-  if (key === 'sheet_no') return t.sheet_no || '1 OF 1';
+  if (key === 'sheet_no') return t.sheet_no || `${doc.pages.indexOf(pg) + 1} OF ${doc.pages.length}`;
   return t[key] || '';
 }
 
@@ -653,13 +697,15 @@ function drawTitleBlock(pen, doc, screen) {
 }
 
 // ------------------------------------------------------------------ whole sheet
-/** Returns { svg, hits } ; hits[annoId] = { segs, boxes } in sheet mm. */
+/** Draws the sheet doc.page. Returns hits: hits[annoId] = { segs, boxes } in sheet mm. */
 export function renderSheet(pen, doc, rt, { screen = false } = {}) {
   const hits = {};
+  pen.screen = screen;
   drawBorder(pen, doc, screen);
-  for (const v of doc.views) drawView(pen, v, doc, rt, hits);
-  // notes last, so a note's arrow can find the dimension it points at
-  const ordered = [...doc.annos.filter((a) => a.type !== 'note'), ...doc.annos.filter((a) => a.type === 'note')];
+  for (const v of viewsOn(doc)) drawView(pen, v, doc, rt, hits);
+  // notes and symbols last, so their arrows can find the dimension they point at
+  const annos = annosOn(doc);
+  const ordered = [...annos.filter((a) => !isMark(a)), ...annos.filter(isMark)];
   for (const a of ordered) {
     const hit = { segs: [], boxes: [] };
     pen.open(`data-anno="${a.id}"`);

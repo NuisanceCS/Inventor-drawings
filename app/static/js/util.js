@@ -64,14 +64,53 @@ export const BORDER = 10; // mm from paper edge
 export const SHEET_MIN = { w: 200, h: 120 }; // the title block needs this much
 export const SHEET_MAX = 3000;
 
-/** Paper size (mm) of a drawing, including custom sizes. */
+// ------------------------------------------------------------- pages
+// A drawing has one or more sheets (doc.pages); doc.page is the one being looked at. Views, notes and
+// tables carry the id of the page they are on; dimensions and the like go with their view.
+
+/** Title block fields that belong to one sheet; the rest are the same on every sheet. */
+export const PAGE_FIELDS = ['scale', 'size', 'sheet_no'];
+
+/** Bring a drawing saved before there were several sheets up to date (in place). */
+export function upgradeDoc(doc) {
+  if (!doc.pages?.length) {
+    const { sheet = 'B', sheetW, sheetH } = doc;
+    const title = {};
+    for (const k of PAGE_FIELDS) if (doc.title?.[k]) title[k] = doc.title[k];
+    doc.pages = [{ id: 'p1', sheet, sheetW, sheetH, title }];
+    doc.page = 'p1';
+    for (const x of [...doc.views, ...doc.annos]) x.page = 'p1';
+  }
+  for (const k of ['sheet', 'sheetW', 'sheetH']) delete doc[k];
+  for (const k of PAGE_FIELDS) if (doc.title) delete doc.title[k];
+  if (!doc.pages.some((p) => p.id === doc.page)) doc.page = doc.pages[0].id;
+  doc.revs = doc.revs || [];
+  doc.version = 3;
+  return doc;
+}
+
+export const pageOf = (doc) => doc.pages.find((p) => p.id === doc.page) || doc.pages[0];
+export const viewsOn = (doc, page = doc.page) => doc.views.filter((v) => v.page === page);
+export function annosOn(doc, page = doc.page) {
+  const on = new Set(viewsOn(doc, page).map((v) => v.id));
+  return doc.annos.filter((a) => (a.view ? on.has(a.view) : a.page === page));
+}
+
+/** Paper size (mm) of the sheet being looked at, including custom sizes. */
 export function sheetSize(doc) {
-  if (doc.sheet === 'custom') {
-    const w = Math.min(SHEET_MAX, Math.max(SHEET_MIN.w, +doc.sheetW || 431.8));
-    const h = Math.min(SHEET_MAX, Math.max(SHEET_MIN.h, +doc.sheetH || 279.4));
+  const p = pageOf(doc);
+  if (p.sheet === 'custom') {
+    const w = Math.min(SHEET_MAX, Math.max(SHEET_MIN.w, +p.sheetW || 431.8));
+    const h = Math.min(SHEET_MAX, Math.max(SHEET_MIN.h, +p.sheetH || 279.4));
     return { w, h, label: 'Custom' };
   }
-  return SHEETS[doc.sheet] || SHEETS.B;
+  return SHEETS[p.sheet] || SHEETS.B;
+}
+
+/** What is cut away in a view, as the geometry server wants it: a section's half and/or local cutaways. */
+export function cutOf(v) {
+  const c = v.cutouts?.length ? { cutouts: v.cutouts.map(({ poly, depth }) => ({ poly, depth })), eye: v.eye, up: v.up } : null;
+  return v.section || c ? { ...(v.section || {}), ...(c || {}) } : null;
 }
 
 export const SCALES = [10, 5, 4, 3, 2, 1.5, 1, 3 / 4, 1 / 2, 3 / 8, 1 / 4, 1 / 5, 1 / 8, 1 / 10, 1 / 16, 1 / 20, 1 / 50];
@@ -126,12 +165,35 @@ export const todayStr = () => {
 
 // ------------------------------------------------------------- api
 export async function api(path, body) {
-  const res = await fetch(path, body === undefined ? {} : {
+  const ask = () => fetch(path, body === undefined ? {} : {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   });
+  let res;
+  try { res = await ask(); } catch {
+    // The engine stopped. The launcher starts it again by itself, so wait for it and ask once more.
+    await engineBack();
+    try { res = await ask(); } catch { throw new Error('The drawing engine stopped while working on this. It is starting again; your drawing is fine.'); }
+  }
   const data = await res.json();
   if (!res.ok || data.error) throw new Error(data.error || res.statusText);
   return data;
+}
+
+let waiting = null;
+/** Resolves when the engine answers again. The window shows a note meanwhile (event "engine"). */
+function engineBack() {
+  const tell = (up) => window.dispatchEvent(new CustomEvent('engine', { detail: up }));
+  waiting ??= (async () => {
+    const slow = setTimeout(() => tell(false), 1500);
+    for (;;) {
+      try { if ((await fetch('/api/ping')).ok) break; } catch { /* not yet */ }
+      await new Promise((r) => setTimeout(r, 400));
+    }
+    clearTimeout(slow);
+    waiting = null;
+    tell(true);
+  })();
+  return waiting;
 }
 
 export const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -185,8 +247,8 @@ export const textSizeOut = (mm, units) => +(units === 'in' ? mm / 25.4 : mm).toF
 export const textSizeIn = (val, units) => Math.min(100, Math.max(0.5, (+val || 0) * (units === 'in' ? 25.4 : 1)));
 
 /** Rectangles (sheet mm) of each title block cell. */
-export function titleBlockCells(docOrKey) {
-  const sh = typeof docOrKey === 'string' ? SHEETS[docOrKey] : sheetSize(docOrKey);
+export function titleBlockCells(doc) {
+  const sh = sheetSize(doc);
   const x1 = sh.w - BORDER, y1 = sh.h - BORDER;
   const x0 = x1 - TB_W, y0 = y1 - TB_H;
   const tolW = 58;

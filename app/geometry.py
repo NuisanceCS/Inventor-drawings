@@ -20,13 +20,14 @@ from OCP.BRep import BRep_Tool
 from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
 from OCP.BRepBndLib import BRepBndLib
-from OCP.BRepLib import BRepLib
+from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon
+from OCP.BRepLib import BRepLib, BRepLib_ToolTriangulatedShape
 from OCP.BRepMesh import BRepMesh_IncrementalMesh
-from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakePrism
 from OCP.BRepTools import BRepTools_WireExplorer
 from OCP.GCPnts import GCPnts_QuasiUniformDeflection
 from OCP.GeomAbs import GeomAbs_Circle, GeomAbs_Line, GeomAbs_Plane
-from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt, gp_Vec
 from OCP.HLRAlgo import HLRAlgo_Projector
 from OCP.HLRBRep import HLRBRep_Algo, HLRBRep_HLRToShape
 from OCP.IFSelect import IFSelect_RetDone
@@ -239,6 +240,60 @@ def _cut_half(model: Model, origin, normal):
     return res, faces
 
 
+def _prism(poly, right, up, eye, z0, height):
+    """Straight-sided block over a 2D outline, from height z0 toward the viewer. Returns (solid, its bottom face)."""
+    mk = BRepBuilderAPI_MakePolygon()
+    for x, y in poly:
+        mk.Add(gp_Pnt(*[right[i] * x + up[i] * y + eye[i] * z0 for i in range(3)]))
+    mk.Close()
+    face = BRepBuilderAPI_MakeFace(mk.Wire(), True).Face()
+    ext = BRepPrimAPI_MakePrism(face, gp_Vec(*[c * height for c in eye]))
+    return ext.Shape(), ext.FirstShape()
+
+
+def _cut(model: Model, section):
+    """What is left of the part after a section cut and/or cutaways. Returns (shape, cut faces).
+
+    section = {"origin", "normal"} for a full cut, and/or {"cutouts": [{"poly", "depth"}], "eye", "up"}:
+    inside each outline (2D view coordinates) everything nearer the viewer than depth is removed."""
+    faces = []
+    shape = model.shape
+    if section.get("normal"):
+        shape, faces = _cut_half(model, section["origin"], section["normal"])
+    if section.get("cutouts"):
+        right, up, eye = view_frame(section["eye"], section["up"])
+        reach = model.size + max(abs(c) for c in model.bbox) * 2 + 10
+        for c in section["cutouts"]:
+            tool, floor = _prism(c["poly"], right, up, eye, c["depth"], reach * 2)
+            op = BRepAlgoAPI_Cut(shape, tool)
+            op.Build()
+            if not op.IsDone():
+                raise RuntimeError("That cutaway couldn't be made. Try a slightly different outline or depth.")
+            shape = op.Shape()
+            made = list(op.Modified(floor))
+            if not made and not op.IsDeleted(floor):
+                made = [floor]
+            faces += [TopoDS.Face(f) for f in made]
+    return shape, faces
+
+
+def _section_key(section):
+    return json.dumps(section, sort_keys=True) if section else None
+
+
+def _on_outline(pts, polys, tol):
+    def near(p, poly):
+        for i in range(len(poly)):
+            (ax, ay), (bx, by) = poly[i - 1], poly[i]
+            dx, dy = bx - ax, by - ay
+            t = max(0, min(1, ((p[0] - ax) * dx + (p[1] - ay) * dy) / ((dx * dx + dy * dy) or 1)))
+            if math.hypot(p[0] - ax - t * dx, p[1] - ay - t * dy) < tol:
+                return True
+        return False
+    mid = [[(a[0] + b[0]) / 2, (a[1] + b[1]) / 2] for a, b in zip(pts, pts[1:])]
+    return any(all(near(p, poly) for p in pts + mid) for poly in polys)
+
+
 def _face_loops_2d(face, right, up, defl):
     loops = []
     wexp = TopExp_Explorer(face, TopAbs_WIRE)
@@ -262,11 +317,10 @@ def _face_loops_2d(face, right, up, defl):
 # ---------------------------------------------------------------- projection
 
 def project(model: Model, eye, up, hidden=True, tangent=True, section=None) -> dict:
-    """Exact hidden-line projection. section = {"origin": [x,y,z], "normal": [x,y,z]}
-    where normal points toward the material that gets removed (toward the viewer)."""
+    """Exact hidden-line projection. section: see _cut; its normal points toward the material
+    that gets removed (toward the viewer)."""
     key = (tuple(round(c, 9) for c in eye), tuple(round(c, 9) for c in up), bool(hidden), bool(tangent),
-           None if not section else (tuple(round(c, 6) for c in section["origin"]),
-                                     tuple(round(c, 9) for c in section["normal"])))
+           _section_key(section))
     with model.lock:
         if key in model.cache:
             return model.cache[key]
@@ -276,7 +330,7 @@ def project(model: Model, eye, up, hidden=True, tangent=True, section=None) -> d
         shape = model.shape
         hatch = []
         if section:
-            shape, cut_faces = _cut_half(model, section["origin"], section["normal"])
+            shape, cut_faces = _cut(model, section)
             for f in cut_faces:
                 hatch.extend(_face_loops_2d(f, right, upv, defl))
 
@@ -297,6 +351,13 @@ def project(model: Model, eye, up, hidden=True, tangent=True, section=None) -> d
             if tangent:
                 _collect(h.Rg1LineHCompound(), "hidden_tangent", defl, edges)
 
+        if section and section.get("cutouts"):
+            # the rim of a cutaway is a break line, not an edge of the part
+            polys = [c["poly"] for c in section["cutouts"]]
+            for e in edges:
+                if not e["kind"].startswith("hidden") and _on_outline(e["pts"], polys, max(defl, 1e-3)):
+                    e["kind"] = "rim"
+
         xs = [p[0] for e in edges for p in e["pts"]]
         ys = [p[1] for e in edges for p in e["pts"]]
         bounds = [min(xs), min(ys), max(xs), max(ys)] if xs else [0, 0, 0, 0]
@@ -308,13 +369,17 @@ def project(model: Model, eye, up, hidden=True, tangent=True, section=None) -> d
 
 # ---------------------------------------------------------------- 3D preview mesh
 
-def mesh(model: Model) -> dict:
+def mesh(model: Model, section=None) -> dict:
+    """Triangles of the part (or of what a section cut leaves), for the 3D picker and shaded views."""
+    key = ("mesh", _section_key(section))
     with model.lock:
-        if "mesh" in model.cache:
-            return model.cache["mesh"]
-        BRepMesh_IncrementalMesh(model.shape, max(model.size / 800, 0.01), False, 0.3, True)
-        positions, indices = [], []
-        exp = TopExp_Explorer(model.shape, TopAbs_FACE)
+        if key in model.cache:
+            return model.cache[key]
+        shape = _cut(model, section)[0] if section else model.shape
+        # fine enough that a shaded view's rim stays under its outline
+        BRepMesh_IncrementalMesh(shape, max(model.size / 2500, 0.005), False, 0.2, True)
+        positions, normals, indices = [], [], []
+        exp = TopExp_Explorer(shape, TopAbs_FACE)
         while exp.More():
             face = TopoDS.Face(exp.Current())
             loc = TopLoc_Location()
@@ -322,9 +387,13 @@ def mesh(model: Model) -> dict:
             if tri is not None:
                 trsf = loc.Transformation()
                 base = len(positions) // 3
+                BRepLib_ToolTriangulatedShape.ComputeNormals_s(face, tri)  # from the true surface: no banding on rounds
+                flip = -1.0 if face.Orientation() == TopAbs_REVERSED else 1.0
                 for i in range(1, tri.NbNodes() + 1):
                     p = tri.Node(i).Transformed(trsf)
                     positions += [p.X(), p.Y(), p.Z()]
+                    d = tri.Normal(i).Transformed(trsf)
+                    normals += [round(flip * c, 4) for c in (d.X(), d.Y(), d.Z())]
                 rev = face.Orientation() == TopAbs_REVERSED
                 for i in range(1, tri.NbTriangles() + 1):
                     a, b, c = tri.Triangle(i).Get()
@@ -334,12 +403,12 @@ def mesh(model: Model) -> dict:
             exp.Next()
         lines = []
         defl = max(model.size * 5e-4, 0.005)
-        eexp = TopExp_Explorer(model.shape, TopAbs_EDGE)
+        eexp = TopExp_Explorer(shape, TopAbs_EDGE)
         while eexp.More():
             pts = _discretize_3d(TopoDS.Edge(eexp.Current()), defl)
             if len(pts) >= 2:
                 lines.append(pts)
             eexp.Next()
-        result = {"positions": positions, "indices": indices, "edges": lines, "bbox": model.bbox}
-        model.cache["mesh"] = result
+        result = {"positions": positions, "normals": normals, "indices": indices, "edges": lines, "bbox": model.bbox}
+        model.cache[key] = result
         return result

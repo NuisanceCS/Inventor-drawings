@@ -11,16 +11,16 @@ import sys
 import tempfile
 import threading
 import traceback
-import urllib.request
 import uuid
-import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import geometry  # noqa: E402
+import features  # noqa: E402
 import drawing_file  # noqa: E402
+from window import EDGE_PATHS  # noqa: E402
 import inventor_bridge  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent
@@ -29,11 +29,6 @@ DATA = ROOT.parent / "data"
 DATA.mkdir(exist_ok=True)
 SETTINGS = DATA / "settings.json"
 PORT = int(os.environ.get("DRAWING_APP_PORT", "8765"))
-
-EDGE_PATHS = [
-    r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-    r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-]
 
 mimetypes.add_type("application/javascript", ".js")
 mimetypes.add_type("text/css", ".css")
@@ -99,6 +94,8 @@ DEFAULT_SETTINGS = {
     "dual_units": False,
     "projection": "third",
     "sheet": "B",
+    "shaded_default": False,
+    "hole_symbols": False,
     "hidden_default": False,
     "tangent_default": True,
     "center_marks_default": True,
@@ -123,7 +120,7 @@ def load_settings() -> dict:
     s = json.loads(json.dumps(DEFAULT_SETTINGS))
     if SETTINGS.exists():
         try:
-            saved = json.loads(SETTINGS.read_text())
+            saved = json.loads(SETTINGS.read_text(encoding="utf-8"))
             for k, v in saved.items():
                 if isinstance(v, dict) and isinstance(s.get(k), dict):
                     s[k].update(v)
@@ -137,7 +134,7 @@ def load_settings() -> dict:
 
 
 def save_settings(s: dict):
-    SETTINGS.write_text(json.dumps(s, indent=2))
+    SETTINGS.write_text(json.dumps(s, indent=2), encoding="utf-8")
 
 
 def remember_recent(path: str):
@@ -150,7 +147,8 @@ def remember_recent(path: str):
 
 # ---------------------------------------------------------------- PDF via Edge
 
-def svg_to_pdf(svg: str, w_mm: float, h_mm: float, out: str):
+def svgs_to_pdf(pages: list[dict], out: str):
+    """One PDF page per sheet, each at its own size. pages = [{svg, width, height}] in mm."""
     edge = next((p for p in EDGE_PATHS if Path(p).exists()), None)
     if not edge:
         raise RuntimeError("Microsoft Edge was not found, so PDF export is unavailable. Use SVG export instead.")
@@ -158,9 +156,10 @@ def svg_to_pdf(svg: str, w_mm: float, h_mm: float, out: str):
     html = tmp / "sheet.html"
     html.write_text(
         "<!DOCTYPE html><html><head><meta charset='utf-8'><style>"
-        f"@page {{ size: {w_mm}mm {h_mm}mm; margin: 0; }}"
-        "html,body{margin:0;padding:0;} svg{display:block;}"
-        "</style></head><body>" + svg + "</body></html>",
+        + "".join(f"@page s{i} {{ size: {p['width']}mm {p['height']}mm; margin: 0; }}"
+                  f".s{i} {{ page: s{i}; width: {p['width']}mm; height: {p['height']}mm; }}" for i, p in enumerate(pages))
+        + "html,body{margin:0;padding:0;} div{overflow:hidden;} div+div{break-before:page;} svg{display:block;}"
+        "</style></head><body>" + "".join(f"<div class='s{i}'>{p['svg']}</div>" for i, p in enumerate(pages)) + "</body></html>",
         encoding="utf-8",
     )
     out = os.path.normpath(out)
@@ -188,9 +187,7 @@ def svg_to_pdf(svg: str, w_mm: float, h_mm: float, out: str):
 
 def api(path: str, body: dict, query: dict):
     if path == "/api/ping":
-        import time
-        LAST_PING[0] = time.time()
-        return {"ok": True}
+        return {"app": "Drawing Studio"}
 
     if path == "/api/settings":
         if body:
@@ -228,13 +225,51 @@ def api(path: str, body: dict, query: dict):
                                 body.get("tangent", True), body.get("section"))
 
     if path == "/api/mesh":
-        m = geometry.get_model(query.get("model_id", [""])[0])
+        m = geometry.get_model(body.get("model_id") or query.get("model_id", [""])[0])
         if not m:
             raise KeyError("Model is not loaded.")
-        return geometry.mesh(m)
+        return geometry.mesh(m, body.get("section"))
+
+    if path in ("/api/holes", "/api/parts", "/api/part_at", "/api/part_spots"):
+        m = geometry.get_model(body["model_id"])
+        if not m:
+            raise KeyError("Model is not loaded (the app may have restarted). Reopen the drawing.")
+        if path == "/api/holes":
+            return {"holes": features.holes(m), "bbox": m.bbox}
+        if path == "/api/parts":
+            return {"parts": features.parts_of(m)}
+        frame = geometry.view_frame(body["eye"], body["up"])
+        front = body.get("front")
+        if path == "/api/part_at":
+            return {"i": features.part_at(m, *frame, body["p"], body.get("near", 0), front)}
+        return {"spots": features.part_spots(m, *frame, front)}
 
     if path == "/api/save_drawing":
-        return drawing_file.save(body["path"], body["data"], body.get("model_ids") or {})
+        ids = body.get("model_ids") or {}
+        r = drawing_file.save(body["path"], body["data"], ids, bool(body.get("auto")), bool(body.get("fresh")),
+                              body.get("sig"), body.get("window") or "")
+        if r["ok"]:
+            drawing_file.drop_draft(body.get("draft"))
+        elif body.get("closing"):  # the window is gone and can't ask, so keep this version on the side
+            name = Path(body["path"]).stem + " (your version)"
+            drawing_file.save_draft(body.get("draft") or uuid.uuid4().hex, {**body["data"], "draftName": name}, ids)
+        return r
+
+    if path == "/api/save_draft":
+        return drawing_file.save_draft(body["draft"], body["data"], body.get("model_ids") or {})
+
+    if path == "/api/drafts":
+        return {"drafts": drawing_file.drafts()}
+
+    if path == "/api/load_draft":
+        return drawing_file.load_draft(body["draft"])
+
+    if path == "/api/drop_draft":
+        drawing_file.drop_draft(body["draft"])
+        return {"ok": True}
+
+    if path == "/api/versions":
+        return {"versions": drawing_file.versions(body["path"])}
 
     if path == "/api/load_drawing":
         return drawing_file.load(body["path"])
@@ -243,7 +278,7 @@ def api(path: str, body: dict, query: dict):
         return drawing_file.load_bytes(body["name"], base64.b64decode(body["data"]))
 
     if path == "/api/export_pdf":
-        svg_to_pdf(body["svg"], body["width"], body["height"], body["path"])
+        svgs_to_pdf(body["pages"], body["path"])
         if body.get("open"):
             os.startfile(body["path"])
         return {"ok": True}
@@ -279,32 +314,7 @@ def hand_off(path: str) -> bool:
         del HANDOFFS[hid]
 
 
-def pass_to_running(url: str, path: str) -> bool:
-    """Launcher side: give the file to the app that's already running and bring its window forward."""
-    req = urllib.request.Request(url + "api/handoff", json.dumps({"path": path}).encode(), {"Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=20) as r:
-            if not json.load(r)["taken"]:
-                return False
-    except (OSError, ValueError, KeyError):
-        return False
-    import win32con
-    import win32gui
-    found = []
-
-    def look(h, _):
-        if win32gui.IsWindowVisible(h) and win32gui.GetWindowText(h).endswith("Drawing Studio"):
-            found.append(h)
-
-    win32gui.EnumWindows(look, None)
-    if found:
-        try:
-            if win32gui.IsIconic(found[0]):
-                win32gui.ShowWindow(found[0], win32con.SW_RESTORE)
-            win32gui.SetForegroundWindow(found[0])
-        except win32gui.error:
-            pass  # Windows may refuse to switch focus; the file is open either way
-    return True
+BUSY: set = set()  # requests being worked on
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -344,11 +354,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def _handle_api(self, body):
         u = urlparse(self.path)
+        job = object()
+        BUSY.add(job)
         try:
             self._send(200, api(u.path, body, parse_qs(u.query)))
         except Exception as e:  # report every failure to the UI in plain words
             traceback.print_exc()
             self._send(400, {"error": str(e) or e.__class__.__name__})
+        finally:
+            BUSY.discard(job)
 
     def do_GET(self):
         u = urlparse(self.path)
@@ -368,59 +382,33 @@ class Handler(BaseHTTPRequestHandler):
         self._handle_api(body)
 
 
-LAST_PING = [None]
-
-
-def open_window(url):
-    edge = next((p for p in EDGE_PATHS if Path(p).exists()), None)
-    if edge:
-        subprocess.Popen([edge, f"--app={url}", "--window-size=1600,1000"])
-    else:
-        webbrowser.open(url)
-
-
 class AppServer(ThreadingHTTPServer):
     # On Windows "reuse address" lets a second copy share the port, so a second launch would
     # start its own server without this window's models instead of finding the running one.
     allow_reuse_address = False
 
 
-def watchdog(srv):
-    """Shut down about 3 minutes after the last app window closes.
-
-    The page pings every 15 s, but only about once a minute while minimized. Quiet 10 s steps are
-    counted instead of clock time, so waking from sleep doesn't look like a closed window.
-    """
+def serve():
+    """The engine: answers the window until whoever started it goes away, finishing what it was doing first."""
+    import faulthandler
     import time
-    seen, quiet = None, 0
-    while True:
-        time.sleep(10)
-        quiet = quiet + 1 if LAST_PING[0] == seen else 0
-        seen = LAST_PING[0]
-        if seen is not None and quiet >= 18:
-            srv.shutdown()
-            return
-
-
-def main():
-    url = f"http://127.0.0.1:{PORT}/"
-    # A drawing given on the command line (double-clicked .sdrw) opens in the new window.
-    given = next((a for a in sys.argv[1:] if not a.startswith("--")), None)
-    page = f"{url}?open={quote(os.path.abspath(given), safe='')}" if given else url
-    try:
-        srv = AppServer(("127.0.0.1", PORT), Handler)
-    except OSError:
-        # Already running: show the file as a tab in the open window, else open another window.
-        if not (given and pass_to_running(url, os.path.abspath(given))):
-            open_window(page)
-        return
-    print("Drawing app running at", url)
+    if sys.stderr:
+        faulthandler.enable()
+    srv = AppServer(("127.0.0.1", PORT), Handler)
+    print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} engine running on port {PORT}", flush=True)
     geometry.forget_old_models()
-    if "--no-browser" not in sys.argv:
-        open_window(page)
-        threading.Thread(target=watchdog, args=(srv,), daemon=True).start()
+    if "--engine" in sys.argv:
+        def follow():
+            sys.stdin.read()  # ends when the launcher closes it, or is gone
+            end, quiet = time.time() + 120, time.time()
+            while time.time() < end and time.time() - quiet < 1:  # a last save may still be on its way
+                if BUSY:
+                    quiet = time.time()
+                time.sleep(0.05)
+            srv.shutdown()
+        threading.Thread(target=follow, daemon=True).start()
     srv.serve_forever()
 
 
 if __name__ == "__main__":
-    main()
+    serve()

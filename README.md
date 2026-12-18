@@ -3,7 +3,7 @@
 Makes 2D engineering drawings from your Inventor parts and assemblies, the way you want them.
 
 **Start it:** double-click **Drawing Studio** on the desktop (or the **Drawing Studio** shortcut in this folder).
-It opens in its own window. Closing the window shuts it down a few minutes later.
+It opens in its own window, and everything stops when you close it. Starting it again while it is open brings that window forward.
 
 ## Installing on a computer
 
@@ -38,8 +38,13 @@ Settings, backups and model copies stay on the computer (`data` and `cache` fold
 
 - A `.sdrw` drawing holds the drawing **and its own copy of every model** you opened into it, even models
   with no views yet. It opens on any computer with Drawing Studio, without Inventor and without the part files.
-- Every save is written to a temporary file, read back and checked, then swapped in. The previous version
-  goes to `data\backups` (last 10 per drawing).
+- **Every change saves by itself** about a second after you make it. The bottom right corner shows "All changes saved".
+  A new drawing is kept in `data\unsaved` and comes back next time, until you press **Save** and pick a file for it.
+- Every save is written to a temporary file, read back and checked, then swapped in.
+- Earlier versions are kept in `data\backups`: the one you opened, then one about every 10 minutes while you work
+  (last 40 per drawing). Click empty sheet → **Earlier versions…** to open one in its own tab.
+- If the file can't be written, or someone else changed it meanwhile, the app says so, keeps your changes safe on
+  the side, and lets you choose.
 - If a part was changed in Inventor after the drawing was saved, the drawing opens with the saved copy and
   says so. Click empty sheet → **Models in this drawing** → **Update from part** to use the new shape.
 - To open one: double-click it, drag it onto the app window, or use **Open drawing**. After a drag, the first
@@ -57,6 +62,7 @@ Settings, backups and model copies stay on the computer (`data` and `cache` fold
 | Edit the title block | Click any box in it. The field opens on the right. **Save as my defaults** for next time. |
 | See inside | **Section view** → click through the part (snaps to centers) → 2nd point for direction → pick a side |
 | Any angle | **New view** → spin freely or use the step buttons. Existing view: select → ⟲/⟳ 90° or **Change angle in 3D…** |
+| Shaded view | Select the view → tick **Shaded**. Settings can turn it on for new views. Goes into PDF and SVG, not DXF (lines only) |
 | Hidden / tangent lines | Select the view → tick/untick. Off unless you ask. |
 | Dimension | **Dimension** → click a line, circle, arc, or two things → click empty space. `H` `V` `A` direction, `D` for Ø |
 | Tolerance | Select the dimension → **Tolerance** on the right |
@@ -64,7 +70,16 @@ Settings, backups and model copies stay on the computer (`data` and `cache` fold
 | Dimension from the edge of a circle | Circles snap at their top, bottom, left and right points (diamond marker) |
 | Note | **Note** (`N`) → click where the text goes → type it on the right |
 | Arrow on a note | Select the note → **Add arrow** → the arrow follows the cursor → click to place it, `Esc` to cancel |
-| Several drawings at once | Each open drawing has a tab at the bottom. `+` starts a new one, `✕` or middle-click closes it (and asks about unsaved changes) |
+| Hole note | Hole note (H) → click a hole → click where the note goes. Size, depth, counterbore, countersink, modeled thread and how many are filled in. Works on the side wall in a section view too. If you type your own text, `<>` stands for the automatic part. |
+| Rows of dimensions | Baseline row (all from one edge), Chain row (end to end) or Ordinate row (numbers from a zero edge) → click each thing in turn → click empty space to place them all. |
+| Bolt circle | Bolt circle → click one hole of the ring. Dimension on the dashed circle gives its size, marked B.C. |
+| Shorten a long view | Break view → click where the cut-out piece starts → click where it ends. Dimensions keep the real length. Select the view → "Put it back" to undo. |
+| Cut open a small area | Cutaway → click two corners on a view → pick the depth on the right. |
+| Surface finish, GD&T, datums | Pick the tool → click the edge or hole → click where the symbol goes → set the values on the right. |
+| More sheets | "+ Add sheet" above the drawing. To move a view: select it → "On sheet". Reorder or delete a sheet: click empty sheet → Sheet. PDF holds every sheet; SVG and DXF hold the one on screen. |
+| Parts list and balloons | Parts list → "Put balloons on a view…" → click the view. Every part gets its number. Type over anything in the list. |
+| Revisions | Revisions puts the table in the top right corner. Select it → "Add a revision". "Mark a change on the drawing…" adds the triangle. |
+| Several drawings at once | Each open drawing has a tab at the bottom. `+` or `Ctrl+N` starts a new one, `✕` or middle-click closes it (and asks about unsaved changes) |
 | Threads you didn't model | **Thread note** (`T`), or select a dimension → **Thread callout…** to put it under the number |
 | Move a view label | Drag the "SECTION A-A" text. Select the view → **Put label back under the view** to reset |
 | Horizontal vs along-the-line numbers | Nothing selected → Units → "Numbers run along the dimension line" |
@@ -75,7 +90,10 @@ Press **? Help** in the app for the full list and shortcuts.
 
 - `app/inventor_bridge.py` talks to Inventor (COM API)
 - `app/geometry.py` handles projection, sections and hatching (OpenCascade)
-- `app/server.py` is the local server (127.0.0.1 only, nothing leaves this PC)
+- `app/launch.py` starts the window and the engine, restarts the engine if it ever stops, and ends it with the window
+- `app/window.py` is the window itself (Microsoft Edge without tabs or address bar)
+- `app/server.py` is the engine (127.0.0.1 only, nothing leaves this PC)
+- `app/drawing_file.py` writes and reads `.sdrw` files, earlier versions and drawings without a file
 - `app/static/` is the drawing screen
 - `cache/` holds exported STEP copies (safe to delete)
-- `data/settings.json` holds your defaults
+- `data/settings.json` holds your defaults, `data/log.txt` notes when the engine started or stopped

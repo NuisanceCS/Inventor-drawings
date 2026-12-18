@@ -30,8 +30,8 @@ const SERIES = {
   custom: { label: 'Custom / other (UN, UNEF, NPT…)', list: [], custom: true },
 };
 
-/** Opens the picker. Returns the callout text, or null if cancelled. */
-export function threadDialog(doc) {
+/** Opens the picker. start = { qty, through, depth (mm) } fills those in. Returns the callout text, or null if cancelled. */
+export function threadDialog(doc, start = null) {
   return new Promise((resolve) => {
     const inch = doc.units === 'in';
     const back = document.createElement('div');
@@ -135,6 +135,10 @@ export function threadDialog(doc) {
       if (e.target.closest('[data-x]')) done(null);
       if (e.target.closest('[data-ok]')) done(build());
     });
+    if (start) {
+      F('qty').value = start.qty || 1;
+      if (!start.through && start.depth) { F('depthKind').value = 'deep'; F('depth').value = +(start.depth / (inch ? 25.4 : 1)).toFixed(inch ? 3 : 1); }
+    }
     fillSizes();
     refresh();
   });

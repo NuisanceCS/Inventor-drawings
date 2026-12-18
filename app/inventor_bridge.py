@@ -12,6 +12,7 @@ Your files are never saved or modified:
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 import shutil
 import threading
@@ -99,6 +100,80 @@ def _read_props(doc) -> dict:
     return out
 
 
+def _number(v):
+    """A length from Inventor (centimetres, as a number or a parameter) in mm, or None."""
+    for get in (lambda: float(v), lambda: float(v._Value), lambda: float(v.Value)):
+        try:
+            return round(get() * 10, 6)
+        except Exception:
+            pass
+    return None
+
+
+def _bodies(doc):
+    """Solid bodies of a part, or of every part in an assembly (in the assembly's coordinates)."""
+    cd = doc.ComponentDefinition
+    if int(doc.DocumentType) == 12291:  # assembly
+        owners = list(cd.Occurrences.AllLeafOccurrences)
+    else:
+        owners = [cd]
+    for o in owners:
+        try:
+            yield from o.SurfaceBodies
+        except Exception:
+            pass  # suppressed, or no solid
+
+
+def _read_threads(doc) -> list[dict]:
+    """Threads on the model's round faces. STEP files leave them out, so they travel with the properties."""
+    out = []
+    for body in _bodies(doc):
+        for face in body.Faces:
+            try:
+                if int(face.SurfaceType) != 5891:  # cylinder
+                    continue
+                infos = face.ThreadInfos
+                if infos is None or infos.Count < 1:
+                    continue
+                info = infos.Item(1)
+                g = face.Geometry
+                p, d = g.BasePoint, g.AxisVector
+                base, axis = [p.X * 10, p.Y * 10, p.Z * 10], [d.X, d.Y, d.Z]
+                box, on = face.Evaluator.RangeBox, face.PointOnFace
+                ends = []
+                for x in (box.MinPoint.X, box.MaxPoint.X):
+                    for y in (box.MinPoint.Y, box.MaxPoint.Y):
+                        for z in (box.MinPoint.Z, box.MaxPoint.Z):
+                            ends.append(sum((c * 10 - b) * a for c, b, a in zip((x, y, z), base, axis)))
+                # how far the face runs along its axis: the box overshoots where the cylinder is tilted
+                over = sum(math.sqrt(max(0.0, 1 - a * a)) * abs(a) for a in axis) * g.Radius * 10
+                th = {"p": base, "d": axis, "r": g.Radius * 10, "on": [on.X * 10, on.Y * 10, on.Z * 10],
+                      "span": [min(ends) + over, max(ends) - over], "designation": str(info.ThreadDesignation),
+                      "internal": bool(info.Internal), "cls": "", "depth": None, "left": False}
+            except Exception:
+                continue
+            for key, read in (("cls", lambda: str(info.Class)), ("left", lambda: not info.RightHanded),
+                              ("depth", lambda: None if info.FullThreadDepth else _number(info.ThreadDepth))):
+                try:
+                    th[key] = read()
+                except Exception:
+                    pass  # pipe threads have no class, and so on
+            out.append(th)
+    return out
+
+
+def _read_parts(doc) -> list[dict]:
+    """Part number, description and material of everything in an assembly, for its parts list."""
+    out = []
+    for d in doc.AllReferencedDocuments:
+        try:
+            p = _read_props(d)
+            out.append({"file": Path(str(d.FullFileName)).stem, **{k: p.get(k, "") for k in ("part_number", "description", "material")}})
+        except Exception:
+            pass
+    return out
+
+
 def export_model(src: str) -> dict:
     """Export an Inventor part/assembly to STEP. Returns paths and iProperties.
 
@@ -120,8 +195,9 @@ def export_model(src: str) -> dict:
     import json
 
     if step_path.exists() and props_path.exists():
-        return {"step": str(step_path), "props": json.loads(props_path.read_text()), "source": str(path),
-                "stamp": stamp(path)}
+        props = json.loads(props_path.read_text())
+        if "threads" in props:  # copies made before the app read threads are made again
+            return {"step": str(step_path), "props": props, "source": str(path), "stamp": stamp(path)}
 
     before = fingerprint(path)
     work = None
@@ -158,6 +234,12 @@ def export_model(src: str) -> dict:
                 props = _read_props(doc)
                 if not props.get("part_number"):
                     props["part_number"] = path.stem
+                try:
+                    props["threads"] = _read_threads(doc)
+                    if ext == ".iam":
+                        props["parts"] = _read_parts(doc)
+                except Exception:
+                    props.setdefault("threads", [])  # nice to have; the drawing works without it
                 doc.SaveAs(str(step_path), True)  # True = save a copy; doc itself untouched
             finally:
                 if not already_open:

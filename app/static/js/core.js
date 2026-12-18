@@ -1,11 +1,13 @@
 // Shared application state and services used by the tools and panels.
-import { V, V3, sheetSize, api, frame, uid } from './util.js';
+import { V, V3, sheetSize, api, frame, uid, upgradeDoc, pageOf, viewsOn, cutOf } from './util.js';
+import { ensureShades, attachShades } from './shade.js';
 import { SvgPen, renderSheet, viewBox, toModel, toSheet, SCREEN_DEFS } from './render.js';
+import { brokenOut } from './place.js';
+import { refreshHoleNotes } from './holes.js';
 
 export function newDoc(settings) {
   const s = settings || {};
-  return {
-    version: 2,
+  return upgradeDoc({
     sheet: s.sheet || 'B',
     sheetW: s.sheet_w || 431.8, // used when sheet is 'custom' (mm)
     sheetH: s.sheet_h || 279.4,
@@ -18,20 +20,22 @@ export function newDoc(settings) {
       angle_precision: s.angle_precision ?? 1,
       leading_zero: s.leading_zero ?? true,
       dual: s.dual_units ?? false,
+      hole_symbols: s.hole_symbols ?? false,
     },
     models: {},
     views: [],
     annos: [],
     title: { ...(s.title || {}) },
     letters: [],
-  };
+  });
 }
 
 /** What a drawing needs while open but doesn't save: loaded models and their projections. */
 export const newRt = () => ({
-  models: {},        // ref -> { id, props, name, source, error }
+  models: {},        // ref -> { id, props, name, source, error, and once asked for: parts, holeList, bbox }
   cache: {},         // projection key -> data
   pending: {},       // projection key -> promise
+  shades: {},        // view id -> its shaded picture (see shade.js)
   data(v) {
     const pv = v.kind === 'detail' ? app.doc.views.find((x) => x.id === v.parent) : v;
     if (!pv) return null;
@@ -43,7 +47,10 @@ export const app = {
   settings: null,
   doc: null,
   path: null,          // where the drawing is saved
-  dirty: false,
+  dirty: false,        // has changes that aren't written yet (autosave.js does that)
+  draft: null,         // where the app keeps it while it has no file
+  sig: null,           // fingerprint of the file as this window knows it
+  trouble: null,       // why it can't be saved right now
   rt: newRt(),
   tabs: [],            // every open drawing (see tabs.js); the one on screen is this object
   tab: null,
@@ -58,11 +65,12 @@ export const app = {
   onSelect: () => {},
   onToolChange: () => {},
   onTitle: () => {},
+  onChange: () => {},
 };
 
 // ------------------------------------------------------------------ projections
 export function projKey(v) {
-  return JSON.stringify([v.model, v.eye, v.up, v.section || null]);
+  return JSON.stringify([v.model, v.eye, v.up, cutOf(v)]);
 }
 
 export function fetchProjection(modelRef, eye, up, section = null) {
@@ -103,8 +111,9 @@ export async function updateModelFromSource(ref) {
   busy(true, 'Reading the part through Inventor…');
   const res = await locked(() => api('/api/open', { path: m.source })).finally(() => busy(false));
   setModel(ref, res);
+  const lost = await locked(() => refreshHoleNotes(app.doc, app.rt, ref)).catch(() => 0);
   commit();
-  toast(`${res.name} updated from the part file. Dimensions stay attached where the edges still exist.`);
+  toast(`${res.name} updated from the part file. Dimensions stay attached where the edges still exist.${lost ? ` ${lost} hole note${lost === 1 ? '' : 's'} may be out of date: the hole moved or is gone.` : ''}`);
 }
 
 export async function ensureAllData() {
@@ -112,8 +121,11 @@ export async function ensureAllData() {
   for (const v of app.doc.views) {
     if (v.kind === 'detail') continue;
     if (!app.rt.cache[projKey(v)] && app.rt.models[v.model]?.id) {
-      jobs.push(fetchProjection(v.model, v.eye, v.up, v.section).catch((e) => toast(e.message, true)));
+      jobs.push(fetchProjection(v.model, v.eye, v.up, cutOf(v)).catch((e) => toast(e.message, true)));
     }
+  }
+  for (const ref of new Set(app.doc.annos.filter((a) => a.type === 'partslist' || a.type === 'balloon').map((a) => a.model))) {
+    if (app.rt.models[ref]?.id && !app.rt.models[ref].parts) jobs.push(loadParts(ref).catch((e) => toast(e.message, true)));
   }
   if (jobs.length) {
     busy(true, 'Making views…');
@@ -121,6 +133,35 @@ export async function ensureAllData() {
     busy(false);
     renderAll();
   }
+  const { doc, rt } = app;
+  if (!doc.views.some((v) => v.shaded)) return;
+  busy(true, 'Shading views…');
+  try {
+    if (await ensureShades(doc, rt)) renderAll();
+  } catch (e) { toast(`Couldn't shade a view: ${e.message}`, true); } finally { busy(false); }
+}
+
+/** The parts a model is made of: [{ name, top, copy, info, top_info }]. */
+export async function loadParts(ref) {
+  const m = app.rt.models[ref];
+  if (!m?.id) throw new Error('That model is not loaded.');
+  if (!m.parts) m.parts = (await api('/api/parts', { model_id: m.id })).parts;
+  return m.parts;
+}
+
+/** Put something new on the sheet being looked at. */
+export function addView(v) { v.page = app.doc.page; app.doc.views.push(v); return v; }
+export function addAnno(a) { if (!a.view) a.page = app.doc.page; app.doc.annos.push(a); return a; }
+
+/** Look at another sheet of the drawing. */
+export function showPage(id) {
+  if (id === app.doc.page || !app.doc.pages.some((p) => p.id === id)) return;
+  app.doc.page = id;
+  app.sel = null;
+  app.hover = null;
+  fit();
+  renderAll();
+  app.onSelect();
 }
 
 export const viewById = (id) => app.doc.views.find((v) => v.id === id);
@@ -151,6 +192,7 @@ export function commit() {
   if (app.history.length > 200) app.history.shift();
   app.hidx = app.history.length - 1;
   app.dirty = true;
+  app.onChange();
   updateTitle();
   renderAll();
   app.onSelect();
@@ -162,18 +204,25 @@ export function resetHistory() {
   app.hidx = 0;
 }
 
-function restore(i) {
+/** page = the sheet the undone or redone change was made on: show that one. */
+function restore(i, page) {
   app.hidx = i;
+  const was = app.doc;
   app.doc = JSON.parse(app.history[i]);
+  const back = app.doc.pages.find((p) => !was.pages.some((q) => q.id === p.id)); // a sheet that just came back
+  if (back) app.doc.page = back.id; else if (app.doc.pages.some((p) => p.id === page)) app.doc.page = page;
   if (app.sel && app.sel.type !== 'tb' && !viewById(app.sel.id) && !annoById(app.sel.id)) app.sel = null;
   app.dirty = true;
+  app.onChange();
   updateTitle();
+  if (was.page !== app.doc.page) fit();
   renderAll();
   app.onSelect();
   ensureAllData();
 }
-export function undo() { if (app.hidx > 0) restore(app.hidx - 1); }
-export function redo() { if (app.hidx < app.history.length - 1) restore(app.hidx + 1); }
+const pageAt = (i) => JSON.parse(app.history[i]).page;
+export function undo() { if (app.hidx > 0) restore(app.hidx - 1, pageAt(app.hidx)); }
+export function redo() { if (app.hidx < app.history.length - 1) restore(app.hidx + 1, pageAt(app.hidx + 1)); }
 
 /** Name of a drawing: its file, else the part it shows. */
 export const docName = (s) => (s.path ? s.path.split(/[\\/]/).pop() : s.droppedName || s.doc.title.part_number || 'Untitled drawing');
@@ -198,6 +247,7 @@ export function applyViewBox() {
 }
 
 export function fit() {
+  document.getElementById('sheet-size').value = pageOf(app.doc).sheet;
   const sh = sheetSize(app.doc);
   const s = svg();
   const W = s.clientWidth || 1000, H = s.clientHeight || 700;
@@ -226,14 +276,19 @@ export function renderAll() {
   requestAnimationFrame(() => {
     rafPending = false;
     const sh = sheetSize(app.doc);
+    document.getElementById('sheet-size').value = pageOf(app.doc).sheet; // also after undo, or a size set elsewhere
+    document.querySelectorAll('#units-toggle button').forEach((b) => b.classList.toggle('on', b.dataset.units === app.doc.units));
     const paper = document.getElementById('paper');
     paper.setAttribute('width', sh.w);
     paper.setAttribute('height', sh.h);
     const pen = new SvgPen();
     app.hits = renderSheet(pen, app.doc, app.rt, { screen: true });
-    document.getElementById('content').innerHTML = pen.toString();
+    const content = document.getElementById('content');
+    content.innerHTML = pen.toString();
+    attachShades(content, app.rt);
     renderOverlay();
     app.renderCard?.();
+    app.renderPages?.();
   });
 }
 
@@ -301,7 +356,7 @@ export function labelAt(P) {
 }
 
 export function viewAt(P, margin = 3) {
-  const views = [...app.doc.views].sort((a, b) => (a.kind === 'detail') - (b.kind === 'detail')).reverse();
+  const views = [...viewsOn(app.doc)].sort((a, b) => (a.kind === 'detail') - (b.kind === 'detail')).reverse();
   for (const v of views) {
     const b = viewBox(v, app.rt.data(v));
     if (!b) continue;
@@ -312,11 +367,17 @@ export function viewAt(P, margin = 3) {
   return null;
 }
 
+/** Bolt circles of a view, as circles that can be picked like an edge. */
+const ringEdges = (v) => app.doc.annos.filter((a) => a.type === 'bcircle' && a.view === v.id).map((a) => ({
+  kind: 'visible', type: 'circle', center: a.c, r: a.r, ring: true,
+  pts: Array.from({ length: 73 }, (_, i) => [a.c[0] + a.r * Math.cos((i * Math.PI) / 36), a.c[1] + a.r * Math.sin((i * Math.PI) / 36)]),
+}));
+
 /** Edges of a view that are currently drawn (respecting hidden/tangent toggles). */
 export function shownEdges(v) {
   const d = app.rt.data(v);
   if (!d) return [];
-  return d.edges.filter((e) => (v.hidden || !e.kind.startsWith('hidden')) && (v.tangent || !e.kind.endsWith('tangent')));
+  return [...d.edges, ...ringEdges(v)].filter((e) => e.kind !== 'rim' && (v.hidden || !e.kind.startsWith('hidden')) && (v.tangent || !e.kind.endsWith('tangent')));
 }
 
 /**
@@ -330,7 +391,7 @@ export function pickGeom(P, onlyView = null, quads = false) {
   const tolPx = 8;
   const tol = (tolPx * pxToMm()) / v.scale;
   const m = toModel(v, P);
-  const inClip = (q) => v.kind !== 'detail' || V.dist(q, v.detail.c) <= v.detail.r + 1e-9;
+  const inClip = (q) => (v.kind !== 'detail' || V.dist(q, v.detail.c) <= v.detail.r + 1e-9) && !brokenOut(v, q);
   let bestPt = null, bpd = tol;
   let bestEdge = null, bed = tol * 0.8;
   const consider = (p, type, bias = 0) => {
@@ -372,6 +433,7 @@ export function toast(msg, err = false, ms = 4500) {
   el.textContent = msg;
   document.getElementById('toast-root').appendChild(el);
   setTimeout(() => el.remove(), err ? ms * 1.6 : ms);
+  return el;
 }
 
 let busyCount = 0;
@@ -387,4 +449,4 @@ export function select(target) {
   app.onSelect();
 }
 
-export { uid, toSheet, toModel, viewBox };
+export { uid, toSheet, toModel, viewBox, pageOf };

@@ -2,11 +2,14 @@
 import { V, V3, sheetSize, BORDER, TB_H, SCALES, frame, rot90, circlePoints, concentric } from './util.js';
 import {
   app, commit, renderAll, renderOverlay, setHint, toast, busy, select, pickGeom, viewAt, annoAt, labelAt,
-  viewById, annoById, fetchProjection, nextLetter, to3D, uid, toSheet, toModel, viewBox, projKey,
+  viewById, annoById, fetchProjection, nextLetter, to3D, uid, toSheet, toModel, viewBox, projKey, addView, addAnno,
 } from './core.js';
 import { drawAnnotation } from './render.js';
 import { pickView } from './viewpicker.js';
 import { threadDialog } from './threads.js';
+import { isMark, tableCorner } from './marks.js';
+import { MORE } from './moretools.js';
+import { clipBreaks } from './place.js';
 
 // ------------------------------------------------------------------ shared helpers
 function setTool(t) {
@@ -23,12 +26,12 @@ export function activate(name, opts = {}) {
   setTool(make(opts));
 }
 
-const refreshHint = () => setHint(app.tool?.hint ? app.tool.hint() : '');
+export const refreshHint = () => setHint(app.tool?.hint ? app.tool.hint() : '');
 
 /** Draw a view's visible edges as a ghost preview. */
 function ghostView(pen, tmp, data) {
   const T = (p) => toSheet(tmp, p);
-  const list = data.edges.filter((e) => e.kind === 'visible' || e.kind === 'tangent').map((e) => e.pts.map(T));
+  const list = data.edges.filter((e) => e.kind === 'visible' || e.kind === 'tangent').flatMap((e) => clipBreaks(tmp, e.pts)).map((l) => l.map(T));
   pen.open('class="preview"');
   pen.polys(list, 'vis');
   const b = viewBox(tmp, data);
@@ -49,6 +52,9 @@ function autoScale(data) {
   return SCALES.find((s) => s <= fit) || SCALES[SCALES.length - 1];
 }
 
+/** Breaks a lined-up view shares with its parent, so the two still line up. */
+export const sharedBreaks = (v, align) => (v.breaks || []).filter((b) => b.axis === (align === 'h' ? 'y' : align === 'v' ? 'x' : ''));
+
 /** Child orientation for a view placed in direction s3 from a parent (projection rules). */
 function childOrientation(parent, s3) {
   const f = frame(parent.eye, parent.up);
@@ -57,7 +63,7 @@ function childOrientation(parent, s3) {
   return { eye: eye2, up: rot90(f.up, k) };
 }
 
-function snapPoint(pen, k, pt, sheetP) {
+export function snapPoint(pen, k, pt, sheetP) {
   if (!pt) return;
   const r = 4 * k;
   if (pt.type === 'center') {
@@ -72,13 +78,13 @@ function snapPoint(pen, k, pt, sheetP) {
   } else pen.rect(sheetP[0] - r, sheetP[1] - r, 2 * r, 2 * r, 'snap');
 }
 
-function hiEdge(pen, v, e, cls = 'hov-edge') {
+export function hiEdge(pen, v, e, cls = 'hov-edge') {
   if (!e) return;
   pen.polys([e.pts.map((p) => toSheet(v, p))], cls);
 }
 
 /** Turn a raw pick into a dimensioning target. Edges win unless the cursor is right on a point. */
-function targetFrom(g) {
+export function targetFrom(g) {
   if (!g || (!g.point && !g.edge)) return null;
   const tol = (8 * (app.vb.w / (document.getElementById('sheet').clientWidth || 1))) / g.view.scale;
   if (g.point) {
@@ -94,13 +100,13 @@ function targetFrom(g) {
   return null;
 }
 
-function drawTarget(pen, k, t, cls = 'hov-edge') {
+export function drawTarget(pen, k, t, cls = 'hov-edge') {
   if (!t) return;
   if (t.kind === 'point') snapPoint(pen, k, { type: t.ptype }, toSheet(t.view, t.p));
   else hiEdge(pen, t.view, t.e, cls);
 }
 
-function cancelHint(extra = '') { return `${extra}  ·  Esc or right-click to cancel`; }
+export function cancelHint(extra = '') { return `${extra}  ·  Esc or right-click to cancel`; }
 
 // ------------------------------------------------------------------ select / move
 function selectTool() {
@@ -118,10 +124,10 @@ function selectTool() {
       const a = annoAt(P);
       if (a) {
         select({ type: 'anno', id: a.id });
-        if (a.type === 'dim' || a.type === 'note') {
+        if (a.type === 'dim' || isMark(a)) {
           const v = a.view ? viewById(a.view) : null;
-          const at0 = a.type === 'note' ? a.at : toSheet(v, a.at);
-          drag = { kind: 'anno', a, v, off: V.sub(at0, P), moved: false };
+          const at0 = a.type === 'dim' ? toSheet(v, a.at) : a.sit ? toSheet(viewById(a.leader.view), a.leader.p) : /table|list/.test(a.type) ? tableCorner(a, app.doc) : a.at;
+          drag = { kind: 'anno', a, v, off: V.sub(at0, P), from: P, moved: false };
         }
         return true;
       }
@@ -140,7 +146,12 @@ function selectTool() {
       if (drag) {
         if (drag.kind === 'anno') {
           const at = V.add(P, drag.off);
-          if (drag.a.type === 'note') drag.a.at = at; else drag.a.at = toModel(drag.v, at);
+          if (drag.a.type === 'dim') drag.a.at = toModel(drag.v, at);
+          else {
+            if (!drag.moved && V.dist(P, drag.from) < 0.3) return; // a click with a shaky hand
+            drag.a.at = at;
+            if (drag.a.sit) drag.a.sit = false; // pulled off its surface: gets an arrow instead
+          }
         } else if (drag.kind === 'label') {
           const d = V.sub(P, drag.last);
           drag.last = P;
@@ -204,7 +215,7 @@ function viewTool(opts) {
       const models = refs.map((r) => ({ ref: r, name: app.rt.models[r].name, id: app.rt.models[r].id }));
       const last = opts.modelRef || refs[refs.length - 1];
       const res = await pickView({ models, modelRef: last, modelId: app.rt.models[last].id, scale: null, allowAuto: true,
-        hidden: app.settings.hidden_default, tangent: app.settings.tangent_default, eye: opts.eye, up: opts.up });
+        hidden: app.settings.hidden_default, tangent: app.settings.tangent_default, shaded: app.settings.shaded_default, eye: opts.eye, up: opts.up });
       t.modal = false;
       if (!res) { activate('select'); renderAll(); return; }
       busy(true, 'Projecting view…');
@@ -222,10 +233,10 @@ function viewTool(opts) {
       const { res, data, scale } = pending;
       const v = {
         id: uid('v'), kind: 'base', model: res.modelRef, eye: res.eye, up: res.up, scale,
-        pos: p, anchor: center2(data), hidden: res.hidden, tangent: res.tangent, cmarks: app.settings.center_marks_default,
+        pos: p, anchor: center2(data), hidden: res.hidden, tangent: res.tangent, shaded: res.shaded, cmarks: app.settings.center_marks_default,
         parent: null, align: null,
       };
-      app.doc.views.push(v);
+      addView(v);
       commit();
       select({ type: 'view', id: v.id });
       activate('projected', { parent: v.id, fromBase: true });
@@ -308,9 +319,9 @@ function projectedTool(opts) {
       const v = {
         id: uid('v'), kind: 'proj', model: parent.model, eye: cand.o.eye, up: cand.o.up, scale: parent.scale,
         pos: pl.pos, anchor: pl.anchor, hidden: cand.sec.iso ? false : parent.hidden, tangent: parent.tangent,
-        cmarks: parent.cmarks, parent: parent.id, align: cand.sec.align,
+        shaded: parent.shaded, cmarks: parent.cmarks, parent: parent.id, align: cand.sec.align, breaks: sharedBreaks(parent, cand.sec.align),
       };
-      app.doc.views.push(v);
+      addView(v);
       cand = null;
       commit();
       return true;
@@ -318,7 +329,7 @@ function projectedTool(opts) {
     overlay(pen) {
       if (!parent || !cand || !P) return;
       const pl = placeFor(cand.sec, cand.data, P);
-      ghostView(pen, { pos: pl.pos, anchor: pl.anchor, scale: parent.scale }, cand.data);
+      ghostView(pen, { pos: pl.pos, anchor: pl.anchor, scale: parent.scale, breaks: sharedBreaks(parent, cand.sec.align) }, cand.data);
     },
     cancel() { app.hover = null; },
   };
@@ -402,11 +413,11 @@ function sectionTool() {
       const v = {
         id: uid('v'), kind: 'section', model: parent.model, eye: cand.o.eye, up: cand.o.up, scale: parent.scale,
         pos, anchor, hidden: false, tangent: parent.tangent, cmarks: parent.cmarks, parent: parent.id, align: cand.align,
-        section: cand.section, letter,
+        section: cand.section, letter, breaks: sharedBreaks(parent, cand.align),
       };
       const sEye = app.doc.projection === 'first' ? V.mul(cand.s2, -1) : cand.s2;
-      app.doc.views.push(v);
-      app.doc.annos.push({ id: uid('a'), type: 'secline', view: parent.id, p1: line.a, p2: line.b, s: sEye, letter, child: v.id });
+      addView(v);
+      addAnno({ id: uid('a'), type: 'secline', view: parent.id, p1: line.a, p2: line.b, s: sEye, letter, child: v.id });
       commit();
       select({ type: 'view', id: v.id });
       activate('select');
@@ -427,7 +438,7 @@ function sectionTool() {
         let anchor = c, pos = P;
         if (cand.align === 'h') { anchor = [c[0], parent.anchor[1]]; pos = [P[0], parent.pos[1]]; }
         if (cand.align === 'v') { anchor = [parent.anchor[0], c[1]]; pos = [parent.pos[0], P[1]]; }
-        const tmp = { pos, anchor, scale: parent.scale };
+        const tmp = { pos, anchor, scale: parent.scale, breaks: sharedBreaks(parent, cand.align) };
         ghostView(pen, tmp, cand.data);
         const T = (q) => toSheet(tmp, q);
         pen.hatch(cand.data.hatch.map((l) => l.map(T)));
@@ -470,11 +481,11 @@ function detailTool() {
       const scale = [...SCALES].reverse().find((s) => s >= target - 1e-9) || target;
       const v = {
         id: uid('v'), kind: 'detail', model: parent.model, eye: parent.eye, up: parent.up, scale,
-        pos: p, anchor: c, hidden: parent.hidden, tangent: parent.tangent, cmarks: parent.cmarks,
+        pos: p, anchor: c, hidden: parent.hidden, tangent: parent.tangent, shaded: parent.shaded, cmarks: parent.cmarks,
         parent: parent.id, align: null, detail: { c, r }, letter,
       };
-      app.doc.views.push(v);
-      app.doc.annos.push({ id: uid('a'), type: 'detcircle', view: parent.id, c, r, letter, child: v.id });
+      addView(v);
+      addAnno({ id: uid('a'), type: 'detcircle', view: parent.id, c, r, letter, child: v.id });
       commit();
       select({ type: 'view', id: v.id });
       activate('select');
@@ -504,7 +515,7 @@ function autoOrient(p1, p2, at) {
   return 'a';
 }
 
-function closestOnSeg(p, a, b) {
+export function closestOnSeg(p, a, b) {
   const ab = V.sub(b, a), t = Math.max(0, Math.min(1, V.dot(V.sub(p, a), ab) / (V.dot(ab, ab) || 1)));
   return V.add(a, V.mul(ab, t));
 }
@@ -525,7 +536,7 @@ function dimTool() {
       if (a.kind === 'line') return { ...base, kind: 'linear', p1: a.a, p2: a.b, orient: lock || autoOrient(a.a, a.b, m), dia };
       if (a.kind === 'circle') {
         const mode = dia === 'flip' ? (a.full ? 'rad' : 'dia') : (a.full ? 'dia' : 'rad');
-        return { ...base, kind: 'radial', center: a.center, r: a.r, mode };
+        return { ...base, kind: 'radial', center: a.center, r: a.r, mode, ...(a.e?.ring ? { suffix: ' B.C.' } : {}) };
       }
       return null;
     }
@@ -610,7 +621,7 @@ function dimTool() {
       if (pending) {
         pending.at = toModel(view(), p);
         const d = { ...pending, id: uid('d') };
-        app.doc.annos.push(d);
+        addAnno(d);
         commit();
         reset();
       }
@@ -688,7 +699,7 @@ function clineTool() {
       } else if (first.kind === 'point' && t.kind === 'point') {
         p1 = first.p; p2 = t.p;
       } else { toast('Pick two lines or two points.', true); return true; }
-      app.doc.annos.push({ id: uid('a'), type: 'cline', view: v.id, p1, p2 });
+      addAnno({ id: uid('a'), type: 'cline', view: v.id, p1, p2 });
       first = null;
       commit();
       refreshHint();
@@ -708,7 +719,7 @@ function cmarkTool() {
     down(ev, p) {
       const t = targetFrom(pickGeom(p));
       if (!t || t.kind !== 'circle') return true;
-      app.doc.annos.push({ id: uid('a'), type: 'cmark', view: t.view.id, c: t.center, r: t.r });
+      addAnno({ id: uid('a'), type: 'cmark', view: t.view.id, c: t.center, r: t.r });
       commit();
       return true;
     },
@@ -718,14 +729,16 @@ function cmarkTool() {
 
 // ------------------------------------------------------------------ notes
 /** What an arrow would point at from here: a dimension, or the nearest point on the part. Null in empty space. */
-function pickLeader(p, noteId = null) {
-  const a = annoAt(p);
+export function pickLeader(p, noteId = null, partOnly = false) {
+  const a = partOnly ? null : annoAt(p);
   if (a && a.type === 'dim') return { leader: { anno: a.id }, dim: a };
   if (a && a.id === noteId) return null;
   const t = targetFrom(pickGeom(p, null, true));
   if (!t) return null;
   const pt = t.kind === 'point' ? t.p : t.kind === 'circle' ? V.add(t.center, V.mul(V.norm(V.sub(t.click, t.center)), t.r)) : closestOnSeg(t.click, t.a, t.b);
-  return { leader: { view: t.view.id, p: pt }, t };
+  // which way the surface runs there, for symbols that stand on it
+  const u = t.kind === 'line' ? V.norm(V.sub(t.b, t.a)) : t.kind === 'circle' ? V.perp(V.norm(V.sub(pt, t.center))) : null;
+  return { leader: { view: t.view.id, p: pt, ...(u ? { t: u } : {}) }, t };
 }
 
 const NEW_NOTE = 'NOTE';
@@ -742,7 +755,7 @@ function noteTool(opts = {}) {
     down(ev, p) {
       ev.preventDefault?.(); // keep the click from taking the cursor out of the text field
       const a = make(p);
-      app.doc.annos.push(a);
+      addAnno(a);
       activate('select');
       app.sel = { type: 'anno', id: a.id, focus: 'note' };
       commit();
@@ -816,7 +829,7 @@ function threadTool() {
       const text = await threadDialog(app.doc);
       if (text) {
         const a = { id: uid('a'), type: 'note', at: p, text, leader };
-        app.doc.annos.push(a);
+        addAnno(a);
         app.sel = { type: 'anno', id: a.id };
         commit();
       }
@@ -850,13 +863,13 @@ export const TOOLS = {
   cmark: cmarkTool,
   note: noteTool,
   thread: threadTool,
+  ...MORE,
 };
 
 /** Delete a view or annotation, plus anything that depends on it. */
 export function deleteSelection() {
   const s = app.sel;
   if (!s || s.type === 'tb') return;
-  const doc = app.doc;
   const killViews = new Set();
   const killAnnos = new Set();
   if (s.type === 'anno') {
@@ -865,7 +878,14 @@ export function deleteSelection() {
     killAnnos.add(a.id);
     if (a.child) killViews.add(a.child);
   } else killViews.add(s.id);
-  // cascade
+  remove(killViews, killAnnos);
+  app.sel = null;
+  commit();
+}
+
+/** Take views and annotations out of the drawing, with everything that depends on them. */
+export function remove(killViews, killAnnos) {
+  const doc = app.doc;
   let grew = true;
   while (grew) {
     grew = false;
@@ -876,16 +896,18 @@ export function deleteSelection() {
   }
   for (const a of doc.annos) {
     if (a.view && killViews.has(a.view)) killAnnos.add(a.id);
-    if (a.leader && killViews.has(a.leader.view)) a.leader = null;
     if (a.child && killViews.has(a.child)) killAnnos.add(a.id);
+  }
+  for (const a of doc.annos) {
+    if (!a.leader || !(killViews.has(a.leader.view) || killAnnos.has(a.leader.anno))) continue;
+    if (['finish', 'datum', 'balloon'].includes(a.type)) killAnnos.add(a.id); // mean nothing without what they point at
+    else a.leader = null;
   }
   for (const v of doc.views) {
     if (v.parent && killViews.has(v.parent) && !killViews.has(v.id)) { v.parent = null; v.align = null; if (v.kind === 'proj') v.kind = 'base'; }
   }
   doc.views = doc.views.filter((v) => !killViews.has(v.id));
   doc.annos = doc.annos.filter((a) => !killAnnos.has(a.id));
-  app.sel = null;
-  commit();
 }
 
 export { projKey };

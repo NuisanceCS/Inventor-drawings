@@ -19,8 +19,8 @@ export const STD_VIEWS = {
 const meshCache = {};
 
 /**
- * Opens the picker. opts: { modelId, models: [{ref,name,id}], eye, up, scale, hidden, tangent, title, okText }
- * Resolves to { eye, up, scale, hidden, tangent, modelRef } or null.
+ * Opens the picker. opts: { modelId, models: [{ref,name,id}], eye, up, scale, hidden, tangent, shaded, title, okText }
+ * Resolves to { eye, up, scale, hidden, tangent, shaded, modelRef } or null.
  */
 export function pickView(opts) {
   return new Promise((resolve) => {
@@ -52,6 +52,7 @@ export function pickView(opts) {
             <p class="help-text">Drag to spin freely. Right-drag to pan, wheel to zoom (zoom here doesn't change the drawing scale).</p>
             <div><h4>View options</h4>
               <div class="row"><label style="width:60px">Scale</label><select data-scale>${opts.allowAuto ? '<option value="auto">Auto (fit sheet)</option>' : ''}${SCALES.map((s) => `<option value="${s}">${scaleLabel(s)}</option>`).join('')}</select></div>
+              <div class="row check"><label><input type="checkbox" data-shaded> Shaded</label></div>
               <div class="row check"><label><input type="checkbox" data-hidden> Show hidden lines</label></div>
               <div class="row check"><label><input type="checkbox" data-tangent> Show tangent edges</label></div>
             </div>
@@ -70,6 +71,7 @@ export function pickView(opts) {
       for (const s of SCALES) { const dd = Math.abs(Math.log(s / autoScale)); if (dd < bd) { bd = dd; best = s; } }
       scaleSel.value = String(best);
     } else scaleSel.value = opts.allowAuto ? 'auto' : '1';
+    $('[data-shaded]').checked = !!opts.shaded;
     $('[data-hidden]').checked = !!opts.hidden;
     $('[data-tangent]').checked = opts.tangent !== false;
 
@@ -182,7 +184,7 @@ export function pickView(opts) {
       if (b.hasAttribute('data-x')) finish(null);
       if (b.hasAttribute('data-ok')) {
         const v = getView();
-        finish({ ...v, scale: scaleSel.value === 'auto' ? 'auto' : +scaleSel.value, hidden: $('[data-hidden]').checked, tangent: $('[data-tangent]').checked,
+        finish({ ...v, scale: scaleSel.value === 'auto' ? 'auto' : +scaleSel.value, hidden: $('[data-hidden]').checked, tangent: $('[data-tangent]').checked, shaded: $('[data-shaded]').checked,
           modelRef: models.length > 1 ? $('[data-model]').value : firstRef });
       }
     });

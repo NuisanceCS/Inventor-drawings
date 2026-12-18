@@ -45,10 +45,12 @@ label.inline { display: inline-flex; align-items: center; gap: 6px; color: var(-
 .seg button.on { background: var(--accent); color: #fff; }
 .menu { position: relative; }
 .menu-list {
-  display: none; position: absolute; top: 100%; left: 0; z-index: 50; min-width: 170px;
+  display: flex; flex-direction: column; position: absolute; top: 100%; left: 0; z-index: 50; min-width: 170px;
   background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px; margin-top: 2px;
+  visibility: hidden; transition: visibility 0s .3s; /* stays a moment after the pointer slips off */
 }
-.menu:hover .menu-list, .menu:focus-within .menu-list { display: flex; flex-direction: column; }
+.menu-list::before { content: ''; position: absolute; left: 0; right: 0; bottom: 100%; height: 6px; } /* no gap below the button */
+.menu:hover .menu-list, .menu:focus-within .menu-list { visibility: visible; transition-delay: 0s; }
 .menu-list button { border: 0; text-align: left; background: transparent; }
 .menu-list button:hover { background: var(--panel-2); }
 
@@ -60,7 +62,7 @@ label.inline { display: inline-flex; align-items: center; gap: 6px; color: var(-
 }
 .tool-head { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .8px; margin: 8px 2px 2px; }
 .tool { display: flex; align-items: center; gap: 8px; text-align: left; background: transparent; border-color: transparent; }
-.tool .ic { width: 18px; text-align: center; font-size: 15px; }
+.tool .ic { width: 18px; flex: none; overflow: hidden; text-align: center; font-size: 15px; }
 .tool:hover { background: var(--panel-2); }
 .tool.on { background: var(--accent); color: #fff; border-color: var(--accent); }
 #canvas-wrap { flex: 1; position: relative; background: var(--canvas); overflow: hidden; }
@@ -182,3 +184,23 @@ label.inline { display: inline-flex; align-items: center; gap: 6px; color: var(-
 #drop-hint { position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center; background: rgba(20, 24, 30, .7); pointer-events: none; }
 #drop-hint.hidden { display: none; }
 #drop-hint div { padding: 32px 48px; border: 2px dashed #3b8eea; border-radius: 12px; background: #262b32; color: #fff; font-size: 18px; }
+
+/* sheets of the drawing, over the top left of the canvas */
+#pages { position: absolute; top: 10px; left: 10px; display: flex; flex-wrap: wrap; gap: 4px; max-width: calc(100% - 20px); }
+#pages button { background: var(--panel); padding: 4px 10px; }
+#pages button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+#pages [data-page-new] { color: var(--muted); }
+#toolbar .tool { padding: 3px 8px; flex: none; }
+
+.preview-text { background: #fff; color: #000; padding: 8px 10px; border-radius: 6px; margin: 0 0 8px; font-family: Arial, sans-serif; font-size: 13px; line-height: 1.5; white-space: pre-wrap; }
+.datum-fields { display: flex; gap: 6px; }
+.datum-fields input { width: 40px; text-align: center; }
+
+/* saving: a quiet word at the right of the tab bar, and a bar across the canvas if something is wrong */
+#save-state { margin-left: auto; padding: 0 12px; align-self: center; color: var(--muted); font-size: 12px; white-space: nowrap; }
+#save-state.bad { color: #ffb454; }
+#trouble { position: absolute; left: 10px; right: 10px; bottom: 10px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 14px; background: #4a3413; border: 1px solid #ffb454; border-radius: 8px; color: #fff; z-index: 5; }
+#trouble.hidden { display: none; }
+#trouble span { flex: 1 1 260px; }
+.version-list { display: flex; flex-direction: column; gap: 6px; max-height: 50vh; overflow-y: auto; }
+.version-list button { text-align: left; }

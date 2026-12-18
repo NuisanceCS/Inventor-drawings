@@ -53,16 +53,34 @@
     <button class="tool" data-tool="projected" title="Make views lined up with an existing view (P)"><span class="ic">⊞</span>Projected view</button>
     <button class="tool" data-tool="section" title="Cut a view in half to see inside (S)"><span class="ic">◩</span>Section view</button>
     <button class="tool" data-tool="detail" title="Zoomed-in circle of part of a view"><span class="ic">◎</span>Detail view</button>
-    <div class="tool-head">Annotate</div>
+    <button class="tool" data-tool="break" title="Take the middle out of a long view; dimensions keep their real lengths"><span class="ic">⌇⌇</span>Break view</button>
+    <button class="tool" data-tool="cutaway" title="Cut a small area of a view open to see inside"><span class="ic">◪</span>Cutaway</button>
+    <div class="tool-head">Dimensions</div>
     <button class="tool" data-tool="dim" title="Lengths, diameters, radii, angles (D)"><span class="ic">↔</span>Dimension</button>
+    <button class="tool" data-tool="hole" title="Click a hole: size, depth, counterbore, thread and count fill themselves in (H)"><span class="ic">⌀</span>Hole note</button>
+    <button class="tool" data-tool="baseline" title="A stack of dimensions all measured from one edge"><span class="ic">⇤</span>Baseline row</button>
+    <button class="tool" data-tool="chain" title="A row of dimensions end to end"><span class="ic">↹</span>Chain row</button>
+    <button class="tool" data-tool="ordinate" title="Distances from a zero edge, as numbers only"><span class="ic">⊢</span>Ordinate row</button>
+    <div class="tool-head">Center lines</div>
     <button class="tool" data-tool="cline" title="Center line between two lines or two points (C)"><span class="ic">┅</span>Center line</button>
     <button class="tool" data-tool="cmark" title="Center mark on a circle or arc"><span class="ic">✛</span>Center mark</button>
+    <button class="tool" data-tool="bcircle" title="Dashed circle through a ring of holes"><span class="ic">◌</span>Bolt circle</button>
+    <div class="tool-head">Notes &amp; symbols</div>
     <button class="tool" data-tool="note" title="Place a text box; add an arrow to it from the right panel (N)"><span class="ic">A</span>Note</button>
     <button class="tool" data-tool="thread" title="Thread callout with an arrow (T)"><span class="ic">⌇</span>Thread note</button>
+    <button class="tool" data-tool="finish" title="Surface finish mark on an edge"><span class="ic">√</span>Surface finish</button>
+    <button class="tool" data-tool="gdt" title="Geometric tolerance frame: position, flatness, runout…"><span class="ic">⌖</span>GD&amp;T frame</button>
+    <button class="tool" data-tool="datum" title="Datum letter (A, B, C) on a surface"><span class="ic">▣</span>Datum letter</button>
+    <div class="tool-head">Tables</div>
+    <button class="tool" data-tool="partslist" title="List of the parts in an assembly"><span class="ic">≣</span>Parts list</button>
+    <button class="tool" data-tool="balloon" title="Numbered circle pointing at a part"><span class="ic">①</span>Balloon</button>
+    <button class="tool" data-tool="revtable" title="Table of what changed after the drawing went out"><span class="ic">⟳</span>Revisions</button>
   </nav>
 
   <div id="canvas-wrap">
     <svg id="sheet" xmlns="http://www.w3.org/2000/svg"></svg>
+    <div id="pages"></div>
+    <div id="trouble" class="hidden"></div>
     <div id="start-card" class="card hidden"></div>
     <div id="busy" class="hidden"><div class="spinner"></div><span id="busy-text">Working…</span></div>
   </div>
