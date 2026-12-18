@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Drawing Studio</title>
+<link rel="stylesheet" href="css/app.css">
+<script type="importmap">
+{ "imports": { "three": "./vendor/three.module.js" } }
+</script>
+</head>
+<body>
+<header id="topbar">
+  <div class="brand">Drawing Studio</div>
+  <div class="group">
+    <button data-cmd="open-model" title="Open an Inventor part (.ipt) or assembly (.iam)">Open model</button>
+    <button data-cmd="open-drawing" title="Open a drawing you saved earlier">Open drawing</button>
+    <button data-cmd="save" title="Save this drawing (Ctrl+S). The models are saved inside it.">Save</button>
+    <button data-cmd="save-as" title="Save a copy under a new name (Ctrl+Shift+S)">Save as…</button>
+    <div class="menu">
+      <button class="menu-btn" title="Export the sheet">Export ▾</button>
+      <div class="menu-list">
+        <button data-cmd="export-pdf">PDF (print-ready)</button>
+        <button data-cmd="export-svg">SVG</button>
+        <button data-cmd="export-dxf">DXF (lines + text)</button>
+      </div>
+    </div>
+  </div>
+  <div class="group">
+    <label class="inline">Sheet
+      <select id="sheet-size" title="Paper size"></select>
+    </label>
+    <div class="seg" id="units-toggle" title="Switch every dimension between inches and millimetres">
+      <button data-units="in">in</button><button data-units="mm">mm</button>
+    </div>
+  </div>
+  <div class="group">
+    <button data-cmd="undo" title="Undo (Ctrl+Z)">↶ Undo</button>
+    <button data-cmd="redo" title="Redo (Ctrl+Y)">↷ Redo</button>
+    <button data-cmd="fit" title="Fit sheet to window (F)">Fit</button>
+  </div>
+  <div class="group right">
+    <button data-cmd="settings" title="Your defaults: company, units, tolerances...">Settings</button>
+    <button data-cmd="help" title="Shortcuts and how-to">? Help</button>
+  </div>
+</header>
+
+<div id="main">
+  <nav id="toolbar">
+    <div class="tool-head">Select</div>
+    <button class="tool" data-tool="select" title="Select, move and edit things (Esc)"><span class="ic">⬚</span>Select / Move</button>
+    <div class="tool-head">Views</div>
+    <button class="tool" data-tool="view" title="Place a new view: pick any angle in 3D (V)"><span class="ic">◧</span>New view</button>
+    <button class="tool" data-tool="projected" title="Make views lined up with an existing view (P)"><span class="ic">⊞</span>Projected view</button>
+    <button class="tool" data-tool="section" title="Cut a view in half to see inside (S)"><span class="ic">◩</span>Section view</button>
+    <button class="tool" data-tool="detail" title="Zoomed-in circle of part of a view"><span class="ic">◎</span>Detail view</button>
+    <div class="tool-head">Annotate</div>
+    <button class="tool" data-tool="dim" title="Lengths, diameters, radii, angles (D)"><span class="ic">↔</span>Dimension</button>
+    <button class="tool" data-tool="cline" title="Center line between two lines or two points (C)"><span class="ic">┅</span>Center line</button>
+    <button class="tool" data-tool="cmark" title="Center mark on a circle or arc"><span class="ic">✛</span>Center mark</button>
+    <button class="tool" data-tool="note" title="Place a text box; add an arrow to it from the right panel (N)"><span class="ic">A</span>Note</button>
+    <button class="tool" data-tool="thread" title="Thread callout with an arrow (T)"><span class="ic">⌇</span>Thread note</button>
+  </nav>
+
+  <div id="canvas-wrap">
+    <svg id="sheet" xmlns="http://www.w3.org/2000/svg"></svg>
+    <div id="start-card" class="card hidden"></div>
+    <div id="busy" class="hidden"><div class="spinner"></div><span id="busy-text">Working…</span></div>
+  </div>
+
+  <aside id="props"></aside>
+</div>
+
+<div id="tabs"></div>
+
+<footer id="status">
+  <span id="hint"></span>
+  <span id="coords"></span>
+</footer>
+
+<div id="modal-root"></div>
+<div id="toast-root"></div>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>

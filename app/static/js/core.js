@@ -1,0 +1,390 @@
+// Shared application state and services used by the tools and panels.
+import { V, V3, sheetSize, api, frame, uid } from './util.js';
+import { SvgPen, renderSheet, viewBox, toModel, toSheet, SCREEN_DEFS } from './render.js';
+
+export function newDoc(settings) {
+  const s = settings || {};
+  return {
+    version: 2,
+    sheet: s.sheet || 'B',
+    sheetW: s.sheet_w || 431.8, // used when sheet is 'custom' (mm)
+    sheetH: s.sheet_h || 279.4,
+    units: s.units || 'in',
+    projection: s.projection || 'third',
+    textHeight: s.text_height || 3.2,
+    fmt: {
+      precision_in: s.precision_in ?? 3,
+      precision_mm: s.precision_mm ?? 2,
+      angle_precision: s.angle_precision ?? 1,
+      leading_zero: s.leading_zero ?? true,
+      dual: s.dual_units ?? false,
+    },
+    models: {},
+    views: [],
+    annos: [],
+    title: { ...(s.title || {}) },
+    letters: [],
+  };
+}
+
+/** What a drawing needs while open but doesn't save: loaded models and their projections. */
+export const newRt = () => ({
+  models: {},        // ref -> { id, props, name, source, error }
+  cache: {},         // projection key -> data
+  pending: {},       // projection key -> promise
+  data(v) {
+    const pv = v.kind === 'detail' ? app.doc.views.find((x) => x.id === v.parent) : v;
+    if (!pv) return null;
+    return this.cache[projKey(pv)] || null;
+  },
+});
+
+export const app = {
+  settings: null,
+  doc: null,
+  path: null,          // where the drawing is saved
+  dirty: false,
+  rt: newRt(),
+  tabs: [],            // every open drawing (see tabs.js); the one on screen is this object
+  tab: null,
+  locks: 0,            // > 0 while something is under way that must not land in another drawing
+  hits: {},
+  sel: null,           // { type: 'view'|'anno'|'tb', id, field }
+  hover: null,
+  tool: null,
+  history: [],
+  hidx: -1,
+  vb: { x: 0, y: 0, w: 431.8, h: 279.4 },
+  onSelect: () => {},
+  onToolChange: () => {},
+  onTitle: () => {},
+};
+
+// ------------------------------------------------------------------ projections
+export function projKey(v) {
+  return JSON.stringify([v.model, v.eye, v.up, v.section || null]);
+}
+
+export function fetchProjection(modelRef, eye, up, section = null) {
+  const key = JSON.stringify([modelRef, eye, up, section || null]);
+  const rt = app.rt; // the drawing that asked, even if another tab is on screen when the answer comes
+  if (rt.cache[key]) return Promise.resolve(rt.cache[key]);
+  if (rt.pending[key]) return rt.pending[key];
+  const m = rt.models[modelRef];
+  if (!m || !m.id) return Promise.reject(new Error('That model is not loaded.'));
+  const p = api('/api/project', { model_id: m.id, eye, up, hidden: true, tangent: true, section })
+    .then((d) => { rt.cache[key] = d; delete rt.pending[key]; return d; })
+    .catch((e) => { delete rt.pending[key]; throw e; });
+  rt.pending[key] = p;
+  return p;
+}
+
+/** Drop cached projections of one model (its geometry was replaced). */
+export function forgetProjections(ref) {
+  for (const k of Object.keys(app.rt.cache)) if (JSON.parse(k)[0] === ref) delete app.rt.cache[k];
+}
+
+/** Record a model read by /api/open under ref, in the drawing and at runtime. */
+export function setModel(ref, res) {
+  app.doc.models[ref] = { ...(app.doc.models[ref] || {}), source: res.source, name: res.name, props: res.props || {}, stamp: res.stamp || null };
+  app.rt.models[ref] = { id: res.model_id, props: res.props, name: res.name, source: res.source, state: 'same' };
+  forgetProjections(ref);
+}
+
+/** Run something that must finish on the drawing it started on: tabs can't be switched meanwhile. */
+export async function locked(fn) {
+  app.locks++;
+  try { return await fn(); } finally { app.locks--; }
+}
+
+/** Re-read a model from its original Inventor file (after the part was changed). */
+export async function updateModelFromSource(ref) {
+  const m = app.doc.models[ref];
+  busy(true, 'Reading the part through Inventor…');
+  const res = await locked(() => api('/api/open', { path: m.source })).finally(() => busy(false));
+  setModel(ref, res);
+  commit();
+  toast(`${res.name} updated from the part file. Dimensions stay attached where the edges still exist.`);
+}
+
+export async function ensureAllData() {
+  const jobs = [];
+  for (const v of app.doc.views) {
+    if (v.kind === 'detail') continue;
+    if (!app.rt.cache[projKey(v)] && app.rt.models[v.model]?.id) {
+      jobs.push(fetchProjection(v.model, v.eye, v.up, v.section).catch((e) => toast(e.message, true)));
+    }
+  }
+  if (jobs.length) {
+    busy(true, 'Making views…');
+    await Promise.all(jobs);
+    busy(false);
+    renderAll();
+  }
+}
+
+export const viewById = (id) => app.doc.views.find((v) => v.id === id);
+export const annoById = (id) => app.doc.annos.find((a) => a.id === id);
+
+/** 2D model point of a view -> 3D model point (on the view plane through the origin). */
+export function to3D(v, p) {
+  const f = frame(v.eye, v.up);
+  return V3.add(V3.mul(f.right, p[0]), V3.mul(f.up, p[1]));
+}
+
+export function nextLetter() {
+  const skip = new Set(['I', 'O', 'Q', 'S', 'X', 'Z']);
+  const used = new Set(app.doc.views.map((v) => v.letter).filter(Boolean));
+  for (let i = 0; i < 26 * 3; i++) {
+    const base = String.fromCharCode(65 + (i % 26));
+    if (skip.has(base)) continue;
+    const L = i < 26 ? base : base + base;
+    if (!used.has(L)) return L;
+  }
+  return '?';
+}
+
+// ------------------------------------------------------------------ history
+export function commit() {
+  app.history = app.history.slice(0, app.hidx + 1);
+  app.history.push(JSON.stringify(app.doc));
+  if (app.history.length > 200) app.history.shift();
+  app.hidx = app.history.length - 1;
+  app.dirty = true;
+  updateTitle();
+  renderAll();
+  app.onSelect();
+  ensureAllData(); // fetch geometry for any view whose angle just changed
+}
+
+export function resetHistory() {
+  app.history = [JSON.stringify(app.doc)];
+  app.hidx = 0;
+}
+
+function restore(i) {
+  app.hidx = i;
+  app.doc = JSON.parse(app.history[i]);
+  if (app.sel && app.sel.type !== 'tb' && !viewById(app.sel.id) && !annoById(app.sel.id)) app.sel = null;
+  app.dirty = true;
+  updateTitle();
+  renderAll();
+  app.onSelect();
+  ensureAllData();
+}
+export function undo() { if (app.hidx > 0) restore(app.hidx - 1); }
+export function redo() { if (app.hidx < app.history.length - 1) restore(app.hidx + 1); }
+
+/** Name of a drawing: its file, else the part it shows. */
+export const docName = (s) => (s.path ? s.path.split(/[\\/]/).pop() : s.droppedName || s.doc.title.part_number || 'Untitled drawing');
+
+export function updateTitle() {
+  document.title = `${app.dirty ? '• ' : ''}${docName(app)} — Drawing Studio`;
+  app.onTitle();
+}
+
+// ------------------------------------------------------------------ rendering
+const svg = () => document.getElementById('sheet');
+
+export function setupCanvas() {
+  const s = svg();
+  s.innerHTML = `${SCREEN_DEFS}<g id="world"><rect class="paper" id="paper"/><g id="content"></g><g id="overlay"></g></g>`;
+}
+
+export function applyViewBox() {
+  const s = svg();
+  const { x, y, w, h } = app.vb;
+  s.setAttribute('viewBox', `${x} ${y} ${w} ${h}`);
+}
+
+export function fit() {
+  const sh = sheetSize(app.doc);
+  const s = svg();
+  const W = s.clientWidth || 1000, H = s.clientHeight || 700;
+  const m = 12;
+  const k = Math.max((sh.w + 2 * m) / W, (sh.h + 2 * m) / H);
+  app.vb = { w: W * k, h: H * k, x: sh.w / 2 - (W * k) / 2, y: sh.h / 2 - (H * k) / 2 };
+  applyViewBox();
+  renderOverlay();
+}
+
+export function pxToMm() {
+  const s = svg();
+  return app.vb.w / (s.clientWidth || 1);
+}
+
+export function screenToSheet(ev) {
+  const s = svg();
+  const r = s.getBoundingClientRect();
+  return [app.vb.x + ((ev.clientX - r.left) / r.width) * app.vb.w, app.vb.y + ((ev.clientY - r.top) / r.height) * app.vb.h];
+}
+
+let rafPending = false;
+export function renderAll() {
+  if (rafPending) return;
+  rafPending = true;
+  requestAnimationFrame(() => {
+    rafPending = false;
+    const sh = sheetSize(app.doc);
+    const paper = document.getElementById('paper');
+    paper.setAttribute('width', sh.w);
+    paper.setAttribute('height', sh.h);
+    const pen = new SvgPen();
+    app.hits = renderSheet(pen, app.doc, app.rt, { screen: true });
+    document.getElementById('content').innerHTML = pen.toString();
+    renderOverlay();
+    app.renderCard?.();
+  });
+}
+
+export function renderOverlay() {
+  const pen = new SvgPen();
+  const k = pxToMm();
+  const hv = app.hover;
+  // hover + selection outlines
+  const boxFor = (target) => {
+    if (!target) return null;
+    if (target.type === 'view') {
+      const v = viewById(target.id);
+      const b = v && viewBox(v, app.rt.data(v));
+      return b && { x0: b.x0 - 2, y0: b.y0 - 2, x1: b.x1 + 2, y1: b.y1 + 2 };
+    }
+    if (target.type === 'anno' || target.type === 'label') {
+      const h = app.hits[target.type === 'label' ? 'label:' + target.id : target.id];
+      if (!h) return null;
+      const pts = [...h.segs.flat(), ...h.boxes.flatMap((b) => [[b.x0, b.y0], [b.x1, b.y1]])];
+      if (!pts.length) return null;
+      const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+      return { x0: Math.min(...xs) - 1, y0: Math.min(...ys) - 1, x1: Math.max(...xs) + 1, y1: Math.max(...ys) + 1 };
+    }
+    return null;
+  };
+  const sb = boxFor(app.sel);
+  if (sb) pen.rect(sb.x0, sb.y0, sb.x1 - sb.x0, sb.y1 - sb.y0, 'sel-box');
+  if (hv && !(app.sel && hv.type === app.sel.type && hv.id === app.sel.id)) {
+    const hb = boxFor(hv);
+    if (hb) pen.rect(hb.x0, hb.y0, hb.x1 - hb.x0, hb.y1 - hb.y0, 'hov-box');
+  }
+  if (app.tool && app.tool.overlay) app.tool.overlay(pen, k);
+  document.getElementById('overlay').innerHTML = pen.toString();
+  // highlight selected annotation
+  document.querySelectorAll('#content .selected-anno').forEach((n) => n.classList.remove('selected-anno'));
+  if (app.sel?.type === 'anno') document.querySelector(`#content [data-anno="${app.sel.id}"]`)?.classList.add('selected-anno');
+}
+
+// ------------------------------------------------------------------ hit testing
+function segDist(p, a, b) {
+  const ab = V.sub(b, a), t = Math.max(0, Math.min(1, V.dot(V.sub(p, a), ab) / (V.dot(ab, ab) || 1)));
+  return V.dist(p, V.add(a, V.mul(ab, t)));
+}
+
+export function annoAt(P) {
+  const tol = 5 * pxToMm();
+  let best = null, bd = tol;
+  for (const a of [...app.doc.annos].reverse()) {
+    const h = app.hits[a.id];
+    if (!h) continue;
+    for (const b of h.boxes) if (P[0] >= b.x0 - 0.5 && P[0] <= b.x1 + 0.5 && P[1] >= b.y0 - 0.5 && P[1] <= b.y1 + 0.5) return a;
+    for (const [s0, s1] of h.segs) { const d = segDist(P, s0, s1); if (d < bd) { bd = d; best = a; } }
+  }
+  return best;
+}
+
+/** The view whose label ("SECTION A-A …") is under P. */
+export function labelAt(P) {
+  for (const v of app.doc.views) {
+    const h = app.hits['label:' + v.id];
+    if (!h) continue;
+    for (const b of h.boxes) if (P[0] >= b.x0 && P[0] <= b.x1 && P[1] >= b.y0 && P[1] <= b.y1) return v;
+  }
+  return null;
+}
+
+export function viewAt(P, margin = 3) {
+  const views = [...app.doc.views].sort((a, b) => (a.kind === 'detail') - (b.kind === 'detail')).reverse();
+  for (const v of views) {
+    const b = viewBox(v, app.rt.data(v));
+    if (!b) continue;
+    if (v.kind === 'detail') {
+      if (V.dist(P, v.pos) <= v.detail.r * v.scale + margin) return v;
+    } else if (P[0] >= b.x0 - margin && P[0] <= b.x1 + margin && P[1] >= b.y0 - margin && P[1] <= b.y1 + margin) return v;
+  }
+  return null;
+}
+
+/** Edges of a view that are currently drawn (respecting hidden/tangent toggles). */
+export function shownEdges(v) {
+  const d = app.rt.data(v);
+  if (!d) return [];
+  return d.edges.filter((e) => (v.hidden || !e.kind.startsWith('hidden')) && (v.tangent || !e.kind.endsWith('tangent')));
+}
+
+/**
+ * Finds the snap point / edge under the cursor.
+ * Returns { view, point: {p, type}, edge } (model coords of that view) or null.
+ * quads: also snap to the top, bottom, left and right points of circles and arcs.
+ */
+export function pickGeom(P, onlyView = null, quads = false) {
+  const v = onlyView || viewAt(P, 4);
+  if (!v) return null;
+  const tolPx = 8;
+  const tol = (tolPx * pxToMm()) / v.scale;
+  const m = toModel(v, P);
+  const inClip = (q) => v.kind !== 'detail' || V.dist(q, v.detail.c) <= v.detail.r + 1e-9;
+  let bestPt = null, bpd = tol;
+  let bestEdge = null, bed = tol * 0.8;
+  const consider = (p, type, bias = 0) => {
+    if (!inClip(p)) return;
+    const d = V.dist(m, p) + bias * tol;
+    if (d < bpd) { bpd = d; bestPt = { p, type }; }
+  };
+  for (const e of shownEdges(v)) {
+    const pts = e.pts;
+    if (e.type === 'circle') consider(e.center, 'center');
+    else {
+      consider(pts[0], 'end');
+      consider(pts[pts.length - 1], 'end');
+      if (e.type === 'arc') consider(e.center, 'center', 0.1);
+      if (e.type === 'line') consider(V.lerp(pts[0], pts[1], 0.5), 'mid', 0.35);
+    }
+    // on tiny circles the four points would leave no room to click the circle itself
+    if (quads && e.r > tol * 2.5 && (e.type === 'circle' || e.type === 'arc')) {
+      for (const q of [[1, 0], [0, 1], [-1, 0], [0, -1]]) {
+        const p = V.add(e.center, V.mul(q, e.r));
+        if (V.dist(p, m) < tol && (e.type === 'circle' || pts.some((b, i) => i && segDist(p, pts[i - 1], b) < e.r * 0.02))) consider(p, 'quad', 0.1);
+      }
+    }
+    for (let i = 1; i < pts.length; i++) {
+      const d = segDist(m, pts[i - 1], pts[i]);
+      if (d < bed && inClip(m)) { bed = d; bestEdge = e; }
+    }
+  }
+  if (!bestPt && !bestEdge) return { view: v, point: null, edge: null, m };
+  return { view: v, point: bestPt, edge: bestEdge, m };
+}
+
+// ------------------------------------------------------------------ UI feedback
+export function setHint(text) { document.getElementById('hint').textContent = text || ''; }
+
+export function toast(msg, err = false, ms = 4500) {
+  const el = document.createElement('div');
+  el.className = 'toast' + (err ? ' err' : '');
+  el.textContent = msg;
+  document.getElementById('toast-root').appendChild(el);
+  setTimeout(() => el.remove(), err ? ms * 1.6 : ms);
+}
+
+let busyCount = 0;
+export function busy(on, text = 'Working…') {
+  busyCount = Math.max(0, busyCount + (on ? 1 : -1));
+  document.getElementById('busy').classList.toggle('hidden', busyCount === 0);
+  if (on) document.getElementById('busy-text').textContent = text;
+}
+
+export function select(target) {
+  app.sel = target;
+  renderOverlay();
+  app.onSelect();
+}
+
+export { uid, toSheet, toModel, viewBox };

@@ -1,0 +1,18 @@
+# Private to each computer: settings, drawing backups, copies of models
+data/
+cache/
+*.ipt
+*.iam
+*.idw
+*.dwg
+*.stp
+*.step
+*.sdrw
+*.drawing.json
+
+# Made on each computer
+.venv/
+__pycache__/
+*.pyc
+*.lnk
+app/open-with-double-click.reg
