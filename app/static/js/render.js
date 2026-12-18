@@ -110,7 +110,8 @@ export class DxfPen {
   text(p, str, h, anchor = 'middle', vbase = 'middle', cls = 'txt', bold = false, rot = 0) {
     const ha = { start: 0, middle: 1, end: 2 }[anchor];
     const va = { bottom: 1, middle: 2, top: 3 }[vbase];
-    const s = String(str).replace(/Ø/g, '%%c').replace(/°/g, '%%d').replace(/±/g, '%%p');
+    const s = String(str).replace(/Ø/g, '%%c').replace(/°/g, '%%d').replace(/±/g, '%%p')
+      .replace(/[^\x00-\x7f]/g, (c) => `\\U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}`);
     this.e.push(`0\nTEXT\n8\n${this.layer(cls)}\n10\n${r3(p[0])}\n20\n${r3(this.y(p[1]))}\n30\n0\n40\n${r3(h)}\n1\n${s}\n50\n${r3(-rot)}\n72\n${ha}\n73\n${va}\n11\n${r3(p[0])}\n21\n${r3(this.y(p[1]))}\n31\n0`);
   }
   hatch() {}
@@ -584,7 +585,7 @@ function drawView(pen, v, doc, rt, hits = null) {
     const off = v.labelOff || [0, 0];
     const h = doc.textHeight;
     const cx = (box.x0 + box.x1) / 2 + off[0], y = box.y1 + 7 + off[1];
-    pen.text([cx, y], label[0], h * 1.25, 'middle', 'middle', 'txt', true);
+    drawText(pen, [cx, y], label[0], h * 1.25, 'middle', 'middle', 'txt', true);
     pen.text([cx, y + h * 1.7], label[1], h, 'middle', 'middle');
     if (hits) {
       const w = Math.max(textW(label[0], h * 1.25) * 1.08, textW(label[1], h));
@@ -684,7 +685,7 @@ function drawTitleBlock(pen, doc, screen) {
     [doc.projection === 'first' ? 'FIRST ANGLE PROJECTION' : 'THIRD ANGLE PROJECTION', false],
     ['DO NOT SCALE DRAWING', true],
   ];
-  lines.forEach(([s, b], i) => pen.text([L.tol.x + 2, o.y + 4 + i * 6], s, 2.3, 'start', 'middle', 'txt', b));
+  lines.forEach(([s, b], i) => drawText(pen, [L.tol.x + 2, o.y + 4 + i * 6], s, 2.3, 'start', 'middle', 'txt', b));
   if (screen) pen.rect(L.tol.x, L.tol.y, L.tol.w, L.tol.h, 'tb-field', 'fill="transparent" data-tb="tolerances"');
   for (const c of L.cells) {
     pen.rect(c.x, c.y, c.w, c.h, 'tb');
@@ -695,7 +696,7 @@ function drawTitleBlock(pen, doc, screen) {
       let h = c.big ? (c.key === 'company' ? 5 : 4) : 2.8;
       h = fitText(val, c.w - 3, h);
       const y = lbl ? c.y + c.h * 0.62 + (c.big ? 0.6 : 0.3) : c.y + c.h / 2;
-      pen.text([c.x + c.w / 2, y], val, h, 'middle', 'middle', 'txt', c.key === 'company' || c.key === 'part_number');
+      drawText(pen, [c.x + c.w / 2, y], val, h, 'middle', 'middle', 'txt', c.key === 'company' || c.key === 'part_number');
     }
     if (screen) pen.rect(c.x, c.y, c.w, c.h, 'tb-field', `fill="transparent" data-tb="${c.key}"`);
   }

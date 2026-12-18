@@ -2,7 +2,7 @@
 import { V, V3, frame, cutOf, viewsOn, todayStr, uid } from './util.js';
 import {
   app, commit, renderOverlay, toast, busy, select, viewAt, fetchProjection,
-  toSheet, toModel, viewBox, addAnno, loadParts, locked, showPage,
+  toSheet, toModel, viewBox, addAnno, loadParts, locked, showPage, carryNotes,
 } from './core.js';
 import { activate, refreshHint, cancelHint, closestOnSeg } from './tools.js';
 import { loadHoles } from './holes.js';
@@ -57,7 +57,7 @@ function breakTool() {
         return true;
       }
       const id = uid('b'), sel = { type: 'view', id: v.id };
-      for (const o of all) o.breaks = [...(o.breaks || []), { id, ...s }];
+      carryNotes(() => { for (const o of all) o.breaks = [...(o.breaks || []), { id, ...s }]; });
       commit();
       activate('select');
       select(sel);
@@ -78,7 +78,7 @@ function breakTool() {
 
 /** Put a broken-out piece back, in every view it was taken out of. */
 export function removeBreak(id) {
-  for (const v of app.doc.views) if (v.breaks?.some((b) => b.id === id)) v.breaks = v.breaks.filter((b) => b.id !== id);
+  carryNotes(() => { for (const v of app.doc.views) if (v.breaks?.some((b) => b.id === id)) v.breaks = v.breaks.filter((b) => b.id !== id); });
 }
 
 // ------------------------------------------------------------------ cutaways

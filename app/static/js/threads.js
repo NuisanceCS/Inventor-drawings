@@ -1,5 +1,6 @@
 // Thread callout picker: builds text like "1/2-13 UNC-2B x .75 DEEP".
 import { esc, fmtNumber } from './util.js';
+import { symbolBar } from './symbols.js';
 
 // [size label, nominal diameter in, TPI, tap drill label, tap drill in]
 const UNC = [
@@ -45,6 +46,7 @@ export function threadDialog(doc, start = null) {
       <div class="row" data-show="std"><label>Size</label><select data-f="size"></select></div>
       <div data-show="custom">
         <div class="row"><label>Thread</label><input type="text" data-f="ctext" placeholder="e.g. 1 3/4-12 UN-2B or 1/8-27 NPT"></div>
+        ${symbolBar('ctext')}
         <p class="help-text">Type it exactly as it should read on the drawing.</p>
       </div>
       <div class="row" data-show="cls"><label>Class</label><select data-f="cls"></select></div>

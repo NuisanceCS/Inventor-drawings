@@ -70,7 +70,8 @@ Settings, backups and model copies stay on the computer (`data` and `cache` fold
 | Distance between two circles | **Dimension** → click one circle, then the other → click to place. `E` switches centers / closest edges / farthest edges (or **Measure** on the right). Circles sharing a center give the wall thickness |
 | Dimension from the edge of a circle | Circles snap at their top, bottom, left and right points (diamond marker) |
 | Note | **Note** (`N`) → click where the text goes → type it on the right |
-| Arrow on a note | Select the note → **Add arrow** → the arrow follows the cursor → click to place it, `Esc` to cancel |
+| Arrow on a note | Select the note → **Add arrow** → the arrow follows the cursor → click to place it, `Esc` to cancel. Move the view or dimension it points at and the note comes along |
+| Symbols (°, Ø, ±, ⌴ …) | The buttons under a text box type the symbol where your cursor is. **More…** shows the rest |
 | Hole note | Hole note (H) → click a hole → click where the note goes. Size, depth, counterbore, countersink, modeled thread and how many are filled in. Works on the side wall in a section view too. If you type your own text, `<>` stands for the automatic part. |
 | Rows of dimensions | Baseline row (all from one edge), Chain row (end to end) or Ordinate row (numbers from a zero edge) → click each thing in turn → click empty space to place them all. |
 | Bolt circle | Bolt circle → click one hole of the ring. Dimension on the dashed circle gives its size, marked B.C. |

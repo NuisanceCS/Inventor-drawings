@@ -2,7 +2,7 @@
 import { V, V3, sheetSize, BORDER, TB_H, SCALES, frame, rot90, circlePoints, concentric } from './util.js';
 import {
   app, commit, renderAll, renderOverlay, setHint, toast, busy, select, pickGeom, viewAt, annoAt, labelAt,
-  viewById, annoById, fetchProjection, nextLetter, to3D, uid, toSheet, toModel, viewBox, projKey, addView, addAnno, sharps,
+  viewById, annoById, fetchProjection, nextLetter, to3D, uid, toSheet, toModel, viewBox, projKey, addView, addAnno, sharps, carryNotes,
 } from './core.js';
 import { drawAnnotation } from './render.js';
 import { pickView } from './viewpicker.js';
@@ -203,7 +203,7 @@ function selectTool() {
       if (drag) {
         if (drag.kind === 'anno') {
           const at = V.add(P, drag.off);
-          if (drag.a.type === 'dim') drag.a.at = toModel(drag.v, at);
+          if (drag.a.type === 'dim') carryNotes(() => { drag.a.at = toModel(drag.v, at); });
           else {
             if (!drag.moved && V.dist(P, drag.from) < 0.3) return; // a click with a shaky hand
             drag.a.at = at;
@@ -217,7 +217,7 @@ function selectTool() {
         } else {
           const d = V.sub(P, drag.last);
           drag.last = P;
-          moveView(drag.v, d);
+          carryNotes(() => moveView(drag.v, d));
         }
         drag.moved = true;
         renderAll();

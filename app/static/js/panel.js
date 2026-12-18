@@ -1,6 +1,6 @@
 // Right-hand properties panel, Settings and Help dialogs.
 import { V, SHEETS, sheetSize, SHEET_MIN, SCALES, TB_FIELDS, scaleLabel, esc, api, rotAxis, frame, circlePoints, concentric, textSizeOut, textSizeIn, pageOf, PAGE_FIELDS, fmtLength, uid } from './util.js';
-import { app, commit, viewById, annoById, select, toast, fetchProjection, busy, renderAll, updateModelFromSource, fit, locked, showPage } from './core.js';
+import { app, commit, viewById, annoById, select, toast, fetchProjection, busy, renderAll, updateModelFromSource, fit, locked, showPage, carryNotes } from './core.js';
 import { dimValue, titleValue } from './render.js';
 import { deleteSelection, activate } from './tools.js';
 import { threadDialog } from './threads.js';
@@ -10,6 +10,7 @@ import { removePage, movePage, moveViewToPage } from './pages.js';
 import { removeBreak, depthsNow, setCutouts, addRevision } from './viewtools.js';
 import { loadHoles } from './holes.js';
 import { partRows, listFor } from './marks.js';
+import { symbolBar, setupSymbols } from './symbols.js';
 
 const panel = () => document.getElementById('props');
 
@@ -120,10 +121,10 @@ function sheetPanel() {
     ${many ? `<div class="btns">${num > 1 ? '<button data-act="page-up">Move sheet earlier</button>' : ''}${num < d.pages.length ? '<button data-act="page-down">Move sheet later</button>' : ''}<button class="danger" data-act="page-delete">Delete this sheet</button></div>
     <p class="help-text">Units, projection, text height and the title block are shared by all sheets; size, scale and sheet number are this sheet\'s own.</p>` : ''}
   `)}
-  ${sec('Title block', tb)}
-  ${sec('Tolerance block', inch
+  ${sec('Title block', tb + symbolBar('title.title'))}
+  ${sec('Tolerance block', (inch
     ? row('.XX', text('title.tol_2', t.tol_2 || '')) + row('.XXX', text('title.tol_3', t.tol_3 || '')) + row('Angles', text('title.tol_ang', t.tol_ang || ''))
-    : row('X.X', text('title.tol_1_mm', t.tol_1_mm || '')) + row('X.XX', text('title.tol_2_mm', t.tol_2_mm || '')) + row('Angles', text('title.tol_ang', t.tol_ang || '')))}
+    : row('X.X', text('title.tol_1_mm', t.tol_1_mm || '')) + row('X.XX', text('title.tol_2_mm', t.tol_2_mm || '')) + row('Angles', text('title.tol_ang', t.tol_ang || ''))) + symbolBar('title.tol_ang'))}
   ${sec('', `<div class="btns"><button data-act="save-tb-defaults" title="Company, drawn by, checked by, finish and tolerances fill in automatically on new drawings">Save as my defaults</button></div>`)}`;
 }
 
@@ -201,6 +202,7 @@ function annoPanel(a) {
       <p class="help-text">Type your own text; use &lt;&gt; where the measured value should go, e.g. "&lt;&gt; THRU".</p>
       ${row('Before', text('dim.prefix', a.prefix || '', 'e.g. 2X '))}
       ${row('After', text('dim.suffix', a.suffix || '', 'e.g.  TYP'))}
+      ${symbolBar('dim.suffix')}
       ${a.kind === 'linear' ? check('dim.dia', 'Show as diameter (Ø), e.g. a shaft seen from the side', a.dia) : ''}
       ${a.circ && !concentric(a.circ) ? row('Measure', opts('dim.span', [['center', 'Between centers'], ['near', 'Closest edges'], ['far', 'Farthest edges']], a.span)) : ''}
       ${a.kind === 'linear' && a.orient !== 'n' ? row('Direction', opts('dim.orient', [['h', 'Horizontal'], ['v', 'Vertical'], ['a', 'Aligned to points']], a.orient)) : ''}
@@ -209,6 +211,7 @@ function annoPanel(a) {
     `)}
     ${sec('Text under dimension', `
       <textarea rows="2" data-k="dim.below" placeholder="e.g. 1/2-13 UNC-2B THRU">${esc(a.below || '')}</textarea>
+      ${symbolBar('dim.below')}
       <div class="btns"><button data-act="dim-thread" title="Pick a thread and write the callout under this dimension">Thread callout…</button></div>`)}
     ${sec('Tolerance', `
       ${row('Type', opts('tol.type', [['none', 'None'], ['sym', '± Symmetric'], ['dev', '+/− Deviation'], ['limits', 'Limits (max / min)'], ['basic', 'Basic (boxed)'], ['ref', 'Reference (in parentheses)']], t.type))}
@@ -218,13 +221,14 @@ function annoPanel(a) {
   if (a.type === 'note') {
     return `<div class="p-title">Note</div>
     ${sec('Text', `<textarea rows="5" data-k="note.text">${esc(a.text)}</textarea>
+      ${symbolBar('note.text')}
       ${row('Height', sizeInput('note.h', a.h || doc.textHeight))}`)}
     ${sec('', `<div class="btns">
       <button data-act="note-thread" title="Add a thread callout to this note">Thread callout…</button>
       <button data-act="note-arrow" title="The arrow follows the cursor; click to place it, Esc to cancel">${a.leader ? 'Move arrow' : 'Add arrow'}</button>
       ${a.leader ? '<button data-act="noleader">Remove arrow</button>' : ''}
       <button class="danger" data-act="delete">Delete</button></div>
-      <p class="help-text">Drag the text on the sheet to move it; the arrow stays on its target.</p>`)}`;
+      <p class="help-text">Drag the text on the sheet to move it; the arrow stays on its target. Move what the arrow points at and the note comes along.</p>`)}`;
   }
   const names = { cline: 'Center line', cmark: 'Center mark', bcircle: 'Bolt circle', secline: `Section line ${a.letter}`, detcircle: `Detail circle ${a.letter}` };
   const note = a.type === 'secline' || a.type === 'detcircle' ? '<p class="help-text">Deleting this also deletes the view it makes.</p>'
@@ -312,7 +316,7 @@ async function onChange(ev) {
   else if (grp === 'view') {
     const v = viewById(s.id);
     if (key === 'page') return moveViewToPage(v, val);
-    if (key === 'scale') setScaleTree(v, +val);
+    if (key === 'scale') carryNotes(() => setScaleTree(v, +val));
     else if (key === 'letter') {
       v.letter = val.trim().toUpperCase() || v.letter;
       for (const a of doc.annos) if (a.child === v.id) a.letter = v.letter;
@@ -474,6 +478,7 @@ export function setupPanel() {
     e.stopPropagation();
     if (e.key === 'Enter' && e.target.tagName === 'INPUT') e.target.blur();
   });
+  setupSymbols();
   app.onSelect = renderPanel;
   renderPanel();
 }
@@ -563,7 +568,8 @@ export function openHelp() {
       <tr><td><b>Shaft diameter from the side</b></td><td>Dimension the two outside lines, then press ${K('D')} (or tick "Show as diameter").</td></tr>
       <tr><td><b>Tolerance</b></td><td>Select the dimension → Tolerance in the panel.</td></tr>
       <tr><td><b>Between two circles</b></td><td>Dimension → click one circle, then the other → click to place. ${K('E')} switches centers / closest edges / farthest edges. Circles that share a center give the wall thickness. You can also click the top, bottom, left or right point of a circle.</td></tr>
-      <tr><td><b>Note with an arrow</b></td><td>Note → click where the text goes → type it on the right. "Add arrow" → click what it points at.</td></tr>
+      <tr><td><b>Note with an arrow</b></td><td>Note → click where the text goes → type it on the right. "Add arrow" → click what it points at. Move that view or dimension and the note comes along.</td></tr>
+      <tr><td><b>Symbols (°, Ø, ±…)</b></td><td>The buttons under a text box type a symbol where your cursor is. "More…" shows the rest.</td></tr>
       <tr><td><b>Hole note</b></td><td>Hole note (H) → click a hole → click where the note goes. Size, depth, counterbore, countersink, modeled thread and how many are filled in. Works on the side wall in a section view too. If you type your own text, &lt;&gt; stands for the automatic part.</td></tr>
       <tr><td><b>Rows of dimensions</b></td><td>Baseline row (all from one edge), Chain row (end to end) or Ordinate row (numbers from a zero edge) → click each thing in turn → click empty space to place them all.</td></tr>
       <tr><td><b>Bolt circle</b></td><td>Bolt circle → click one hole of the ring. Dimension on the dashed circle gives its size, marked B.C.</td></tr>

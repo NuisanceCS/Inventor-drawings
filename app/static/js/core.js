@@ -167,6 +167,20 @@ export function showPage(id) {
 export const viewById = (id) => app.doc.views.find((v) => v.id === id);
 export const annoById = (id) => app.doc.annos.find((a) => a.id === id);
 
+/** Make a change that moves things on the sheet, and take along every note or symbol whose arrow points at them. */
+export function carryNotes(change) {
+  const target = (a) => {
+    const l = a.leader, dim = l.anno && annoById(l.anno), v = viewById(dim ? dim.view : l.view), p = dim ? dim.at : l.p;
+    return v && p ? toSheet(v, p) : null;
+  };
+  const held = app.doc.annos.filter((a) => a.leader && a.at && !a.view).map((a) => [a, target(a)]);
+  change();
+  for (const [a, was] of held) {
+    const now = was && target(a);
+    if (now) a.at = V.add(a.at, V.sub(now, was));
+  }
+}
+
 /** 2D model point of a view -> 3D model point (on the view plane through the origin). */
 export function to3D(v, p) {
   const f = frame(v.eye, v.up);

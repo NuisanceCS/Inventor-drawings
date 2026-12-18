@@ -4,6 +4,7 @@ import { esc, textSizeOut, textSizeIn, todayStr } from './util.js';
 import { app } from './core.js';
 import { GDT, FORM_ONLY } from './lettering.js';
 import { holeText } from './holes.js';
+import { symbolBar } from './symbols.js';
 import { partRows, listFor, PART_COLS, itemNumber, finishValue } from './marks.js';
 
 const sec = (title, body) => `<div class="p-sec">${title ? `<h4>${title}</h4>` : ''}${body}</div>`;
@@ -33,6 +34,7 @@ function holePanel(a) {
       ${places('mark.prec', a.prec)}
       ${h.thread ? '' : help('No thread is modeled on this one. If it needs threads, use "Thread callout…".')}`)}
     ${sec('Change the text', `<textarea rows="4" data-k="note.text" placeholder="blank = the text above">${esc(a.text || '')}</textarea>
+      ${symbolBar('note.text')}
       ${help('Type your own; &lt;&gt; stands for the text above, e.g. "&lt;&gt; REAM".')}
       ${height(a, app.doc.textHeight)}`)}
     ${arrowButtons(a, btn('note-thread', 'Thread callout…', 'Write a thread callout in place of the plain hole size'))}`;
@@ -97,7 +99,7 @@ function partsPanel(a) {
 
 function revPanel(a) {
   const rows = app.doc.revs.map((r, i) => `<div class="model-item">
-    ${row('Rev', text(`rev.${i}.rev`, r.rev))}${row('What changed', text(`rev.${i}.desc`, r.desc))}${row('Date', text(`rev.${i}.date`, r.date, todayStr()))}${row('By', text(`rev.${i}.by`, r.by))}
+    ${row('Rev', text(`rev.${i}.rev`, r.rev))}${row('What changed', text(`rev.${i}.desc`, r.desc))}${row('Date', text(`rev.${i}.date`, r.date, todayStr()))}${row('By', text(`rev.${i}.by`, r.by))}${symbolBar(`rev.${i}.desc`)}
     <div class="btns">${btn('rev-less', 'Remove', '', 'danger', `data-i="${i}"`)}</div></div>`).join('');
   return `<div class="p-title">Revision table</div>
     ${sec('', `<div class="btns">${btn('rev-more', 'Add a revision', 'Next letter, today\'s date. The title block\'s Rev box changes too.', 'primary')}${btn('rev-tag', 'Mark a change on the drawing…', 'A small triangle with the revision letter')}</div>`)}

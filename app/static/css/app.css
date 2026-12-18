@@ -113,6 +113,12 @@ label.inline { display: inline-flex; align-items: center; gap: 6px; color: var(-
 .row.check label { width: auto; flex: 1; min-width: 0; color: var(--text); display: flex; gap: 8px; align-items: flex-start; line-height: 1.35; cursor: pointer; }
 .row.check input { flex: none; margin-top: 2px; }
 .btns { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.sym-bar { display: flex; flex-wrap: wrap; gap: 3px; margin: 6px 0; }
+.sym-bar button, #props .sym-bar button { width: 30px; height: 26px; padding: 0; text-align: center; font-size: 15px; line-height: 1; }
+.sym-bar svg { vertical-align: middle; }
+.sym-bar .sym-more { display: none; }
+.sym-bar.open .sym-more { display: contents; }
+.sym-bar .sym-toggle, #props .sym-bar .sym-toggle { width: auto; padding: 0 8px; font-size: 12px; color: var(--muted); }
 .help-text { color: var(--muted); font-size: 12px; line-height: 1.45; margin: 6px 0; }
 .field-focus { outline: 2px solid var(--accent); }
 
