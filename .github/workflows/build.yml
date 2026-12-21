@@ -1,0 +1,77 @@
+# Builds the Windows installer. Push a version tag (for example v0.2.0) and the installer is
+# attached to a GitHub release of that version. "Run workflow" on the Actions page builds one
+# to try without making a release.
+name: Windows installer
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          architecture: x64
+
+      - name: Version
+        shell: pwsh
+        run: |
+          $v = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}".TrimStart("v") } else { "0.0.0-test.${{ github.run_number }}" }
+          "VERSION=$v" >> $env:GITHUB_ENV
+          Write-Host "Building $v"
+
+      - name: Put the app and its own Python together
+        shell: pwsh
+        run: |
+          $out = "build\Drawing Studio"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item -Recurse $env:pythonLocation "$out\python"
+          # Parts of Python the app never uses
+          foreach ($d in "Lib\test", "Lib\idlelib", "Lib\ensurepip", "Doc", "include", "libs", "Tools") {
+            Remove-Item -Recurse -Force "$out\python\$d" -ErrorAction SilentlyContinue
+          }
+          & "$out\python\python.exe" -m pip install --no-cache-dir --no-warn-script-location -r requirements.txt
+          if ($LASTEXITCODE) { exit 1 }
+          Copy-Item -Recurse app "$out\app"
+          Copy-Item "Drawing Studio.vbs", README.md $out
+          Set-Content -Encoding utf8 "$out\app\version.txt" $env:VERSION
+          "{0:N0} MB" -f ((Get-ChildItem -Recurse -File $out | Measure-Object Length -Sum).Sum / 1MB)
+
+      - name: Check that it works
+        shell: pwsh
+        run: |
+          & "build\Drawing Studio\python\python.exe" installer\smoke_test.py
+          if ($LASTEXITCODE) { exit 1 }
+
+      - name: Make the installer
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress | Out-Null
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DAppVersion=$env:VERSION" installer\DrawingStudio.iss
+          if ($LASTEXITCODE) { exit 1 }
+          Get-ChildItem dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DrawingStudio-Setup-${{ env.VERSION }}
+          path: dist/*.exe
+          compression-level: 0
+
+      - name: Release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Drawing Studio ${{ env.VERSION }}
+          files: dist/*.exe
+          body: |
+            Download **DrawingStudio-Setup-${{ env.VERSION }}.exe** below and run it. It installs for your Windows user only, no admin needed.
+            Windows may say the publisher is unknown: click **More info → Run anyway**.

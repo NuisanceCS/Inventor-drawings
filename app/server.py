@@ -29,6 +29,7 @@ DATA = ROOT.parent / "data"
 DATA.mkdir(exist_ok=True)
 SETTINGS = DATA / "settings.json"
 PORT = int(os.environ.get("DRAWING_APP_PORT", "8765"))
+VERSION = (ROOT / "version.txt").read_text(encoding="utf-8").strip() if (ROOT / "version.txt").exists() else "dev"
 
 mimetypes.add_type("application/javascript", ".js")
 mimetypes.add_type("text/css", ".css")
@@ -285,7 +286,7 @@ def svgs_to_pdf(pages: list[dict], out: str):
 
 def api(path: str, body: dict, query: dict):
     if path == "/api/ping":
-        return {"app": "Drawing Studio"}
+        return {"app": "Drawing Studio", "version": VERSION}
 
     if path == "/api/settings":
         if body:

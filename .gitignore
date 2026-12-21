@@ -16,3 +16,6 @@ __pycache__/
 *.pyc
 *.lnk
 app/open-with-double-click.reg
+app/version.txt
+build/
+dist/

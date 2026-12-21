@@ -611,7 +611,7 @@ export function openHelp() {
   const back = document.createElement('div');
   back.className = 'modal-back';
   const K = (s) => `<span class="kbd">${s}</span>`;
-  back.innerHTML = `<div class="modal" style="width:680px"><header><span>How do I…</span><button data-x>✕</button></header>
+  back.innerHTML = `<div class="modal" style="width:680px"><header><span>How do I… <span class="help-ver"></span></span><button data-x>✕</button></header>
   <div class="body">
     <table class="help-table">
       <tr><td><b>Start a drawing</b></td><td>Open model (top left) → pick an angle in 3D → click to place it → move the mouse beside it and click to add lined-up views.</td></tr>
@@ -658,4 +658,5 @@ export function openHelp() {
   </div><footer><button class="primary" data-x>Got it</button></footer></div>`;
   document.getElementById('modal-root').appendChild(back);
   back.addEventListener('click', (e) => { if (e.target.closest('[data-x]') || e.target === back) back.remove(); });
+  api('/api/ping').then((r) => { back.querySelector('.help-ver').textContent = `· Drawing Studio ${r.version === 'dev' ? '(from source)' : r.version}`; }).catch(() => {});
 }

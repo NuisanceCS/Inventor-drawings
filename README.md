@@ -7,8 +7,16 @@ It opens in its own window, and everything stops when you close it. Starting it 
 
 ## Installing on a computer
 
-Needs Windows, [Python 3.14](https://www.python.org/downloads/) and Microsoft Edge. Autodesk Inventor is only needed
-to open `.ipt`/`.iam` files; saved `.sdrw` drawings and STEP files open without it.
+Needs Windows 10 or 11 and Microsoft Edge. Autodesk Inventor is only needed to open `.ipt`/`.iam` files;
+saved `.sdrw` drawings and STEP files open without it.
+
+**The easy way:** download `DrawingStudio-Setup-<version>.exe` from the newest
+[release](../../releases/latest) and run it. It installs for your Windows user only (no admin needed), with its own copy
+of Python, a Start menu entry, an optional desktop shortcut, and double-click opening of `.sdrw` files.
+Windows may warn that the installer is from an unknown publisher: click **More info → Run anyway**.
+Installing a newer version over it keeps your settings and backups.
+
+**From the source,** with [Python 3.14](https://www.python.org/downloads/):
 
 1. Download this repository (green **Code** button → **Download ZIP**) and unzip it.
 2. Open a terminal in that folder and run these two lines. The second downloads a few hundred MB:
@@ -101,5 +109,6 @@ Press **? Help** in the app for the full list and shortcuts.
 - `app/server.py` is the engine (127.0.0.1 only, nothing leaves this PC)
 - `app/drawing_file.py` writes and reads `.sdrw` files, earlier versions and drawings without a file
 - `app/static/` is the drawing screen
+- `installer/` and `.github/workflows/build.yml` make the Windows installer: push a tag like `v0.2.0` and GitHub builds it and attaches it to a release
 - `cache/` holds exported STEP copies (safe to delete)
 - `data/settings.json` holds your defaults, `data/log.txt` notes when the engine started or stopped
