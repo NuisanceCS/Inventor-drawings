@@ -667,12 +667,39 @@ function fitText(s, w, h) {
   return tw > w ? h * w / tw : h;
 }
 
-function drawTitleBlock(pen, doc, screen) {
-  const L = titleBlockCells(doc);
-  const o = L.outer;
-  pen.rect(o.x, o.y, o.w, o.h, 'bord');
-  pen.line([L.tol.x + L.tol.w, o.y], [L.tol.x + L.tol.w, o.y + o.h], 'tb');
-  // tolerance block
+/** Break text into lines no wider than w. Words that don't fit on a line of their own are cut. */
+function wrap(text, w, h) {
+  const out = [];
+  for (const line of text.replace(/\s+$/, '').split('\n')) {
+    let cur = '';
+    for (let word of line.split(' ')) {
+      if (cur && textW(`${cur} ${word}`, h) <= w) { cur += ` ${word}`; continue; }
+      if (cur) out.push(cur);
+      while (textW(word, h) > w && word.length > 1) {
+        let n = word.length - 1;
+        while (n > 1 && textW(word.slice(0, n), h) > w) n--;
+        out.push(word.slice(0, n));
+        word = word.slice(n);
+      }
+      cur = word;
+    }
+    out.push(cur);
+  }
+  return out;
+}
+
+function drawNotesBox(pen, b, k, text, screen) {
+  pen.rect(b.x, b.y, b.w, b.h, 'bord');
+  pen.text([b.x + k, b.y + 1.9 * k], 'NOTES', 1.7 * k, 'start', 'middle', 'lbl');
+  const top = 4 * k, w = b.w - 4 * k, room = b.h - top - k;
+  let h = b.text, lines = wrap(text, w, h);
+  while (lines.length * h * 1.5 > room && h > 0.5) { h *= 0.96; lines = wrap(text, w, h); } // more text than fits: smaller letters
+  lines.forEach((l, i) => l && drawText(pen, [b.x + 2 * k, b.y + top + (i + 0.5) * h * 1.5], l, h, 'start', 'middle'));
+  if (screen) pen.rect(b.x, b.y, b.w, b.h, 'tb-field', 'fill="transparent" data-tb="notes"');
+}
+
+function drawTolerances(pen, doc, o, k, screen) {
+  pen.line([o.x + o.w, o.y], [o.x + o.w, o.y + o.h], 'tb');
   const t = doc.title;
   const inch = doc.units === 'in';
   const lines = [
@@ -685,17 +712,27 @@ function drawTitleBlock(pen, doc, screen) {
     [doc.projection === 'first' ? 'FIRST ANGLE PROJECTION' : 'THIRD ANGLE PROJECTION', false],
     ['DO NOT SCALE DRAWING', true],
   ];
-  lines.forEach(([s, b], i) => drawText(pen, [L.tol.x + 2, o.y + 4 + i * 6], s, 2.3, 'start', 'middle', 'txt', b));
-  if (screen) pen.rect(L.tol.x, L.tol.y, L.tol.w, L.tol.h, 'tb-field', 'fill="transparent" data-tb="tolerances"');
+  const pitch = o.h / 8.5; // text shrinks to stay inside the box
+  const th = Math.min(2.3 * k, pitch * 0.6, ...lines.map(([s, b]) => (o.w - 3 * k) / (textW(s, 1) * (b ? 1.1 : 1))));
+  lines.forEach(([s, b], i) => drawText(pen, [o.x + 2 * k, o.y + pitch * (i + 2 / 3)], s, th, 'start', 'middle', 'txt', b));
+  if (screen) pen.rect(o.x, o.y, o.w, o.h, 'tb-field', 'fill="transparent" data-tb="tolerances"');
+}
+
+function drawTitleBlock(pen, doc, screen) {
+  const L = titleBlockCells(doc);
+  const o = L.outer, k = L.k;
+  if (L.notes) drawNotesBox(pen, L.notes, k, doc.title.notes || '', screen);
+  if (o.w) pen.rect(o.x, o.y, o.w, o.h, 'bord');
+  if (L.tol) drawTolerances(pen, doc, L.tol, k, screen);
   for (const c of L.cells) {
     pen.rect(c.x, c.y, c.w, c.h, 'tb');
     const lbl = TB_LABELS[c.key];
-    if (lbl) pen.text([c.x + 1, c.y + 1.9], lbl, 1.7, 'start', 'middle', 'lbl');
+    if (lbl) pen.text([c.x + c.s, c.y + 1.9 * c.s], lbl, Math.min(1.7 * c.s, (c.w - 1.5 * c.s) / textW(lbl, 1)), 'start', 'middle', 'lbl');
     const val = titleValue(doc, c.key);
     if (val) {
-      let h = c.big ? (c.key === 'company' ? 5 : 4) : 2.8;
-      h = fitText(val, c.w - 3, h);
-      const y = lbl ? c.y + c.h * 0.62 + (c.big ? 0.6 : 0.3) : c.y + c.h / 2;
+      let h = (c.big ? (c.key === 'company' ? 5 : 4) : 2.8) * c.s;
+      h = fitText(val, c.w - 3 * k, h);
+      const y = lbl ? c.y + c.h * 0.62 + (c.big ? 0.6 : 0.3) * c.s : c.y + c.h / 2;
       drawText(pen, [c.x + c.w / 2, y], val, h, 'middle', 'middle', 'txt', c.key === 'company' || c.key === 'part_number');
     }
     if (screen) pen.rect(c.x, c.y, c.w, c.h, 'tb-field', `fill="transparent" data-tb="${c.key}"`);

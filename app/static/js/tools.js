@@ -1,5 +1,5 @@
 // Interactive tools. Each tool: { name, hint(), down(ev,P), move(ev,P), up(ev,P), key(ev), overlay(pen,k), cancel() }
-import { V, V3, sheetSize, BORDER, TB_H, SCALES, frame, rot90, circlePoints, concentric } from './util.js';
+import { V, V3, sheetSize, BORDER, titleBlockCells, SCALES, frame, rot90, circlePoints, concentric } from './util.js';
 import {
   app, commit, renderAll, renderOverlay, setHint, toast, busy, select, pickGeom, viewAt, annoAt, labelAt,
   viewById, annoById, fetchProjection, nextLetter, to3D, uid, toSheet, toModel, viewBox, projKey, addView, addAnno, sharps, carryNotes,
@@ -10,6 +10,7 @@ import { threadDialog } from './threads.js';
 import { isMark, tableCorner } from './marks.js';
 import { MORE } from './moretools.js';
 import { clipBreaks } from './place.js';
+import { tbHandleAt, tbCursor, tbDrag, drawTbHandles } from './tbsize.js';
 
 // ------------------------------------------------------------------ shared helpers
 function setTool(t) {
@@ -48,7 +49,7 @@ function autoScale(data) {
   const sh = sheetSize(app.doc);
   const [x0, y0, x1, y1] = data.bounds;
   const w = Math.max(x1 - x0, 1e-3), h = Math.max(y1 - y0, 1e-3);
-  const fit = Math.min((0.42 * (sh.w - 2 * BORDER)) / w, (0.5 * (sh.h - 2 * BORDER - TB_H)) / h);
+  const fit = Math.min((0.42 * (sh.w - 2 * BORDER)) / w, (0.5 * (sh.h - 2 * BORDER - titleBlockCells(app.doc).outer.h)) / h);
   return SCALES.find((s) => s <= fit) || SCALES[SCALES.length - 1];
 }
 
@@ -166,12 +167,16 @@ function drawAxis(pen, k, t) {
 export function cancelHint(extra = '') { return `${extra.replace(/[\s·]+$/, '')}  ·  Esc or right-click to cancel`; }
 
 // ------------------------------------------------------------------ select / move
+const cursor = (c) => { const s = document.getElementById('sheet'); if ((s.dataset.cursor || '') !== c) s.dataset.cursor = c; };
+
 function selectTool() {
   let drag = null;
   return {
     name: 'select',
     hint: () => 'Click a view, dimension, label or the title block to edit it. Drag to move. Drag empty space to pan, wheel to zoom.',
     down(ev, P) {
+      const h = tbHandleAt(P);
+      if (h) { drag = { kind: 'tb', h, to: tbDrag(h, P), from: P, moved: false }; return true; }
       const lv = labelAt(P);
       if (lv) {
         select({ type: 'view', id: lv.id });
@@ -201,7 +206,10 @@ function selectTool() {
     },
     move(ev, P) {
       if (drag) {
-        if (drag.kind === 'anno') {
+        if (drag.kind === 'tb') {
+          if (!drag.moved && V.dist(P, drag.from) < 0.5) return;
+          drag.to(P);
+        } else if (drag.kind === 'anno') {
           const at = V.add(P, drag.off);
           if (drag.a.type === 'dim') carryNotes(() => { drag.a.at = toModel(drag.v, at); });
           else {
@@ -223,16 +231,21 @@ function selectTool() {
         renderAll();
         return;
       }
-      const lv = labelAt(P);
-      const a = lv ? null : annoAt(P);
-      const v = lv || a ? null : viewAt(P, 0);
+      const th = ev.target?.closest?.('#sheet') ? tbHandleAt(P) : null;
+      cursor(tbCursor(th));
+      const lv = th ? null : labelAt(P);
+      const a = lv || th ? null : annoAt(P);
+      const v = lv || a || th ? null : viewAt(P, 0);
       const nh = lv ? { type: 'label', id: lv.id } : a ? { type: 'anno', id: a.id } : v ? { type: 'view', id: v.id } : null;
       if (JSON.stringify(nh) !== JSON.stringify(app.hover)) { app.hover = nh; renderOverlay(); }
     },
     up() {
-      if (drag && drag.moved) commit();
+      const was = drag;
       drag = null;
+      if (was?.moved) commit(); else if (was?.kind === 'tb') renderOverlay();
     },
+    overlay(pen, k) { drawTbHandles(pen, k, drag?.kind === 'tb' && drag.moved && drag.h); },
+    cancel() { cursor(''); },
     dbl(ev, P) {
       const a = annoAt(P);
       if (a && a.type === 'dim') { select({ type: 'anno', id: a.id, focus: 'text' }); }

@@ -135,7 +135,7 @@ function renderStartCard() {
 
 // ------------------------------------------------------------------ commands
 async function command(cmd, arg) {
-  if (['recent', 'open-model', 'open-drawing', 'save', 'save-as', 'export-pdf', 'export-svg', 'export-dxf'].includes(cmd)) {
+  if (['recent', 'open-model', 'open-drawing', 'save', 'save-as', 'export-pdf', 'export-all-pdf', 'export-svg', 'export-dxf'].includes(cmd)) {
     if (app.locks) return; // one file dialog at a time
     finishEditing();
     return locked(() => runCommand(cmd, arg));
@@ -153,6 +153,7 @@ async function runCommand(cmd, arg) {
     else if (cmd === 'save') await save();
     else if (cmd === 'save-as') await save(true);
     else if (cmd === 'export-pdf') await exportFile('pdf');
+    else if (cmd === 'export-all-pdf') await exportAllPdf();
     else if (cmd === 'export-svg') await exportFile('svg');
     else if (cmd === 'export-dxf') await exportFile('dxf');
     else if (cmd === 'undo') undo();
@@ -260,9 +261,15 @@ async function loadDrawing({ path = null, file = null, draft = null, as = null }
     const res = file
       ? await api('/api/load_dropped', { name: file.name, data: await fileBase64(file) })
       : draft ? await api('/api/load_draft', { draft }) : await api('/api/load_drawing', { path });
-    const name = file?.name || as || res.data.draftName || null;
+    if (res.path) { // a dropped file that was found on this computer
+      path = res.path;
+      const open = tabWithPath(path);
+      if (open) { if (open !== app.tab) switchTo(open); toast(`${docName(app)} is already open.`); return; }
+    }
+    const name = (res.path ? null : file?.name) || as || res.data.draftName || null;
     delete res.data.draftName;
     const doc = { ...newDoc(app.settings), ...res.data };
+    if (!res.data.tb) delete doc.tb; // keeps the boxes it was made with
     if (!res.data.pages) { delete doc.pages; delete doc.page; }
     upgradeDoc(doc);
     if (doc.textHeight === 3.2 && doc.units === 'in') doc.textHeight = 3.175; // the old metric default, as an even 1/8 in
@@ -358,7 +365,9 @@ async function save(askWhere = false) {
   // Older .drawing.json files are saved in the new format (with the models inside) under a new name.
   const old = path ? path.split(/[\\/]/).pop() : app.droppedName;
   const name = old ? old.replace(/(\.drawing)?\.(json|sdrw)$/i, '') + '.sdrw' : `${baseName()}.sdrw`;
-  path = (await api('/api/browse', { kind: 'drawing_save', name })).path;
+  // a drawing that was dropped on the window, or kept by the app: start where a file of that name is
+  const initial = !app.path && old ? (await api('/api/find_drawing', { name }).catch(() => ({}))).folder : null;
+  path = (await api('/api/browse', { kind: 'drawing_save', name, initial })).path;
   if (!path) return;
   const other = tabWithPath(path);
   if (other && other !== app.tab) { toast('That file is open in another tab. Pick another name, or close that tab first.', true); return; }
@@ -382,11 +391,38 @@ async function exportFile(kind) {
   await ensureAllData(); // every view and its shading must be ready
   busy(true, `Exporting ${kind.toUpperCase()}…`);
   try {
-    if (kind === 'pdf') await api('/api/export_pdf', { path, pages: pdfPages(doc, rt), open: true });
+    if (kind === 'pdf') await api('/api/export_pdf', { path, pages: pdfPages(doc, rt), show: true });
     else if (kind === 'svg') await api('/api/export_text', { path, text: exportSVG(doc, rt) });
     else await api('/api/export_text', { path, text: exportDXF(doc, rt) });
   } finally { busy(false); }
   toast(`Exported ${path.split(/[\\/]/).pop()}${many ? (kind === 'pdf' ? ` (${doc.pages.length} sheets)` : ` (sheet ${n} only; PDF holds all of them)`) : ''}`);
+}
+
+/** One PDF per open drawing, named like its tab, all in one folder. */
+async function exportAllPdf() {
+  finishEditing();
+  const todo = app.tabs.filter((t) => stateOf(t).doc.views.length);
+  if (!todo.length) { toast('Nothing to export yet.'); return; }
+  const { path: dir } = await api('/api/browse', { kind: 'pdf_folder' });
+  if (!dir) return;
+  const back = app.tab, done = [], failed = [], used = new Set();
+  const go = (t) => { if (t !== app.tab) { const n = app.locks; app.locks = 0; switchTo(t); app.locks = n; } };
+  try {
+    for (const [i, t] of todo.entries()) {
+      go(t);
+      let name = docName(app).replace(/(\.drawing)?\.(json|sdrw)$/i, '').replace(/[\\/:*?"<>|]/g, '_');
+      for (let n = 2; used.has(name.toLowerCase()); n++) name = `${name.replace(/ \(\d+\)$/, '')} (${n})`;
+      used.add(name.toLowerCase());
+      busy(true, `Exporting ${i + 1} of ${todo.length}: ${name}`);
+      try {
+        await ensureAllData(); // every view and its shading must be ready
+        await api('/api/export_pdf', { path: `${dir.replace(/[\\/]+$/, '')}/${name}.pdf`, pages: pdfPages(app.doc, app.rt), show: i === todo.length - 1 });
+        done.push(name);
+      } catch (e) { failed.push(`${name}: ${e.message}`); } finally { busy(false); }
+    }
+  } finally { go(back); }
+  const skipped = app.tabs.length - todo.length;
+  toast(`Exported ${done.length} PDF${done.length === 1 ? '' : 's'} to ${dir.split(/[\\/]/).pop()}.${skipped ? ` ${skipped} empty drawing${skipped === 1 ? ' was' : 's were'} skipped.` : ''}${failed.length ? ` Not exported: ${failed.join(' ')}` : ''}`, failed.length > 0);
 }
 
 const pdfPages = (doc, rt) => doc.pages.map((p) => {
@@ -503,12 +539,17 @@ function setupKeys() {
 // handy for testing from the browser console
 window.drawingStudio = { app, openModel, openDrawing, activate, commit, fit, switchTo, pdfPages, exportDXF };
 
-/** Started by double-clicking a .sdrw file: the launcher passes its path as ?open=... */
+/** The launcher passes the files to open as ?open=...&open=..., the last one is the one to show: a double-clicked .sdrw, or all from last time. */
 async function openFromUrl() {
-  const path = new URLSearchParams(location.search).get('open');
-  if (!path) return;
+  const paths = new URLSearchParams(location.search).getAll('open');
+  if (!paths.length) return;
   history.replaceState(null, '', '/');
-  try { await openDrawing(path); } catch (e) { busy(false); toast(`Couldn't open ${path}: ${e.message}`, true); }
+  const shown = paths.at(-1), order = paths.filter((p, i) => paths.indexOf(p) === i);
+  for (const path of order) {
+    try { await openDrawing(path); } catch (e) { busy(false); toast(`Couldn't open ${path}: ${e.message}`, true); }
+  }
+  const t = tabWithPath(shown);
+  if (t && t !== app.tab) switchTo(t);
 }
 
 init().then(openFromUrl).catch((e) => { console.error(e); toast('Start-up failed: ' + e.message, true); });

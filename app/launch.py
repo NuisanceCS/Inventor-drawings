@@ -3,9 +3,11 @@
 The window (Edge) and the engine (server.py) are two processes. This one starts both, starts the engine
 again if it ever stops while the window is open, and ends it when the window has closed.
 Starting the app a second time shows the window that is already open.
+With --reopen, every drawing that was open when the window last closed comes back.
 """
 from __future__ import annotations
 
+import json
 import os
 import socket
 import subprocess
@@ -120,7 +122,9 @@ def wait_for_window(proc: subprocess.Popen):
 
 
 def main():
-    given = next((os.path.abspath(a) for a in sys.argv[1:] if not a.startswith("--")), None)
+    given = [os.path.abspath(a) for a in sys.argv[1:] if not a.startswith("--")]
+    if "--reopen" in sys.argv:
+        given = last_open() + given
     DATA.mkdir(exist_ok=True)
     mutex = win32event.CreateMutex(None, False, f"DrawingStudio-{os.environ.get('DRAWING_APP_PORT', '')}")  # noqa: F841  held until this process ends
     if win32api.GetLastError() == winerror.ERROR_ALREADY_EXISTS:
@@ -140,11 +144,20 @@ def main():
         engine.stop()
 
 
-def page_url(port: int, given: str | None) -> str:
-    return f"http://127.0.0.1:{port}/" + (f"?open={quote(given, safe='')}" if given else "")
+def last_open() -> list[str]:
+    """The files that were open when the window last closed. The one that was showing comes again at the end."""
+    try:
+        was = json.loads((DATA / "open.json").read_text(encoding="utf-8"))
+        return [p for p in [*was["files"], was.get("shown")] if p and os.path.exists(p)]
+    except (OSError, ValueError, KeyError):
+        return []
 
 
-def show(port: int, given: str | None):
+def page_url(port: int, given: list[str]) -> str:
+    return f"http://127.0.0.1:{port}/" + ("?" + "&".join(f"open={quote(p, safe='')}" for p in given) if given else "")
+
+
+def show(port: int, given: list[str]):
     cmd = window.window_command(page_url(port, given))
     if not cmd:
         fail("Drawing Studio needs Microsoft Edge, which wasn't found on this computer.")
@@ -156,8 +169,8 @@ def show(port: int, given: str | None):
     note("window closed")
 
 
-def second_start(given: str | None):
-    """The app is running: open the file there (as a tab) and bring the window forward."""
+def second_start(given: list[str]):
+    """The app is running: open the files there (as tabs) and bring the window forward."""
     end = time.time() + 30
     while time.time() < end:  # it may still be starting
         try:
@@ -166,7 +179,9 @@ def second_start(given: str | None):
             port = 0
         if port and wait_for(port, 1):
             url = f"http://127.0.0.1:{port}/"
-            if given and not window.pass_to_running(url, given):
+            while given and window.pass_to_running(url, given[0]):
+                given = given[1:]
+            if given:
                 time.sleep(0.5)
                 continue
             if window.bring_forward():

@@ -1,5 +1,5 @@
 // Things that sit on the sheet rather than in a view: notes, balloons, symbols and tables, most with an optional arrow.
-import { V, TB_H, BORDER, sheetSize, fmtLength } from './util.js';
+import { V, BORDER, sheetSize, titleBlockCells, fmtLength } from './util.js';
 import { toSheet, dirToSheet } from './place.js';
 import { textW, drawText, GDT, FORM_ONLY } from './lettering.js';
 import { noteText } from './holes.js';
@@ -197,7 +197,7 @@ export function itemNumber(a, doc, rt) {
 export function tableCorner(a, doc) {
   if (a.at) return a.at;
   const sh = sheetSize(doc);
-  return [sh.w - BORDER, a.type === 'revtable' ? BORDER : sh.h - BORDER - TB_H];
+  return [sh.w - BORDER, a.type === 'revtable' ? BORDER : titleBlockCells(doc).outer.y];
 }
 
 function drawTable(pen, hit, [xr, y0], up, title, cols, rows, h) {

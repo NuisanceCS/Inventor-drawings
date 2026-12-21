@@ -1,5 +1,5 @@
 // Shared application state and services used by the tools and panels.
-import { V, V3, sheetSize, api, frame, uid, upgradeDoc, pageOf, viewsOn, cutOf } from './util.js';
+import { V, V3, sheetSize, api, frame, uid, upgradeDoc, TB_STANDARD, pageOf, viewsOn, cutOf } from './util.js';
 import { ensureShades, attachShades } from './shade.js';
 import { SvgPen, renderSheet, viewBox, toModel, toSheet, SCREEN_DEFS } from './render.js';
 import { brokenOut } from './place.js';
@@ -26,6 +26,7 @@ export function newDoc(settings) {
     views: [],
     annos: [],
     title: { ...(s.title || {}) },
+    tb: structuredClone({ ...TB_STANDARD, ...(s.tb || {}) }),
     letters: [],
   });
 }

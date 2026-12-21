@@ -32,7 +32,7 @@ Settings, backups and model copies stay on the computer (`data` and `cache` fold
      anything changed. A file that's already open in Inventor is left open.
 2. **The app makes the views.** An exact hidden-line engine (OpenCascade) projects the model from any angle,
    cuts sections, and finds the hatched faces.
-3. **You dimension and export.** PDF (exact sheet size), SVG, or DXF.
+3. **You dimension and export.** PDF (exact sheet size), SVG, or DXF. After a PDF, the folder it went to opens, unless it is open already. **Export → PDF of every open drawing** makes one PDF per tab, named like the tab, in a folder you pick. Drag the tabs at the bottom to reorder them.
 
 ## Save files (.sdrw)
 
@@ -60,12 +60,16 @@ Settings, backups and model copies stay on the computer (`data` and `cache` fold
 | Any sheet size | **Sheet** → **Custom size…**, then type width and height on the right. Settings can make it the default. |
 | Place a view again / of another model | Click empty sheet → **Models in this drawing** → **Place a view**. With no views, a card offers it. |
 | Edit the title block | Click any box in it. The field opens on the right. **Save as my defaults** for next time. |
+| Resize the title block | Click a box in it, drag a corner or edge. The round handle at the top left resizes the whole thing. Untick a box on the right to take it off. **Use this layout for new drawings** makes it your default |
+| Notes box | Beside the title block: click it, type on the right. In older drawings tick **Show the notes box** first |
 | See inside | **Section view** → click through the part (snaps to the exact center line, shown in green) → 2nd point for direction → pick a side |
 | Any angle | **New view** → spin freely or use the step buttons. Existing view: select → ⟲/⟳ 90° or **Change angle in 3D…** |
 | Shaded view | Select the view → tick **Shaded**. Settings can turn it on for new views. Goes into PDF and SVG, not DXF (lines only) |
 | Hidden / tangent lines | Select the view → tick/untick. Off unless you ask. |
 | Dimension | **Dimension** → click a line, circle, arc, or two things → click empty space. `H` `V` `A` direction, `D` for Ø |
 | Tolerance | Select the dimension → **Tolerance** on the right |
+| A set length (e.g. 4 in from an edge) | Dimension from the point toward anything in that direction → type the length in **Length** on the right; the other end moves there. **Text under dimension** for a word like POLISH |
+| Drag a drawing onto the window | It opens like any other; if its file is found on this computer (same name and contents), Ctrl+S saves straight into it |
 | Dimension to a rounded corner as if it were sharp | **Dimension** → point at the rounding until a green X shows where the edges would meet → click. `S` switches between that corner and the radius. Works in the rows too |
 | Distance between two circles | **Dimension** → click one circle, then the other → click to place. `E` switches centers / closest edges / farthest edges (or **Measure** on the right). Circles sharing a center give the wall thickness |
 | Dimension from the edge of a circle | Circles snap at their top, bottom, left and right points (diamond marker) |

@@ -7,6 +7,7 @@ import { stateOf, finishEditing } from './tabs.js';
 const WINDOW = crypto.randomUUID();
 const PAUSE = 700; // ms after a change, so a burst of changes is one save
 const held = new Set();
+let listed = JSON.stringify({ files: [], shown: null }); // an empty window doesn't replace the last list
 let actions = {}, timer = 0, pause = PAUSE, chain = Promise.resolve(), engineUp = true;
 
 /** Older .drawing.json files aren't written to; those get a new file on Save. */
@@ -165,7 +166,10 @@ export function setupAutosave(does) {
   actions = does;
   app.onChange = () => schedule();
   app.renderSaveState = () => {
-    sessionStorage.setItem('open', JSON.stringify(app.tabs.map((t) => stateOf(t).path).filter(Boolean)));
+    const files = app.tabs.map((t) => stateOf(t).path).filter(Boolean);
+    sessionStorage.setItem('open', JSON.stringify(files));
+    const now = JSON.stringify({ files, shown: app.path });
+    if (now !== listed) { listed = now; api('/api/open_files', JSON.parse(now)).catch(() => { listed = ''; }); } // for a restart that opens them all again
     show();
   };
   app.showVersions = () => showVersions().catch((e) => toast(e.message, true));

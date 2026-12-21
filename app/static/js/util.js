@@ -198,8 +198,6 @@ export const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&am
 export const uid = (() => { let n = 0; return (p = 'x') => `${p}${Date.now().toString(36)}${(n++).toString(36)}`; })();
 
 // ------------------------------------------------------------- title block layout
-export const TB_W = 178;
-export const TB_H = 51;
 export const TB_FIELDS = {
   company: 'Company',
   title: 'Title / description',
@@ -243,35 +241,66 @@ export const concentric = (circ) => V.dist(circ.c1, circ.c2) < 1e-4;
 export const textSizeOut = (mm, units) => +(units === 'in' ? mm / 25.4 : mm).toFixed(units === 'in' ? 3 : 2);
 export const textSizeIn = (val, units) => Math.min(100, Math.max(0.5, (+val || 0) * (units === 'in' ? 25.4 : 1)));
 
-/** Rectangles (sheet mm) of each title block cell. */
-export function titleBlockCells(doc) {
-  const sh = sheetSize(doc);
-  const x1 = sh.w - BORDER, y1 = sh.h - BORDER;
-  const x0 = x1 - TB_W, y0 = y1 - TB_H;
-  const tolW = 58;
-  const mx = x0 + tolW; // main block left
-  const mw = x1 - mx;
-  const rows = [10, 10, 10, 7, 7, 7];
-  const ys = [y0];
-  for (const h of rows) ys.push(ys[ys.length - 1] + h);
-  const c = (key, x, y, w, h, big = false) => ({ key, x, y, w, h, big });
+/**
+ * Sizes of the title block boxes in mm, before the overall size (scale) is applied. cols: the widths along each row,
+ * stretched so the boxes that are on fill mainW. notesH: null = as tall as the rest. off: the boxes not shown.
+ * A drawing keeps its own copy in doc.tb.
+ */
+export const TB_STANDARD = {
+  scale: 1, notesW: 70, notesH: null, notesText: 2.54, tolW: 58, mainW: 120,
+  rows: [10, 10, 10, 7, 7, 7],
+  cols: [[120], [120], [90, 30], [60, 60], [43.2, 43.2, 33.6], [30, 32.4, 21.6, 36]],
+  off: {},
+};
+export const TB_KEYS = [['company'], ['title'], ['part_number', 'rev'], ['material', 'finish'], ['drawn_by', 'checked_by', 'date'], ['scale', 'weight', 'size', 'sheet_no']];
+/** Drawings made before the notes box existed don't get one over their views until it is asked for. */
+export const tbOf = (doc) => doc.tb || { ...TB_STANDARD, off: { notes: true } };
+
+const total = (a) => a.reduce((s, x) => s + x, 0);
+/** What is on, with real widths: rows = [{ i, h, boxes: [{ key, j, w }] }], blocks = the three parts from left to right. */
+export function tbShown(t) {
+  const rows = t.rows.map((h, i) => {
+    const boxes = TB_KEYS[i].map((key, j) => ({ key, j, w: t.cols[i][j] })).filter((b) => !t.off[b.key]);
+    const f = t.mainW / total(boxes.map((b) => b.w));
+    for (const b of boxes) b.w *= f;
+    return { i, h, boxes };
+  }).filter((r) => r.boxes.length);
   return {
-    outer: { x: x0, y: y0, w: TB_W, h: TB_H },
-    tol: { x: x0, y: y0, w: tolW, h: TB_H },
-    cells: [
-      c('company', mx, ys[0], mw, rows[0], true),
-      c('title', mx, ys[1], mw, rows[1], true),
-      c('part_number', mx, ys[2], mw * 0.75, rows[2], true),
-      c('rev', mx + mw * 0.75, ys[2], mw * 0.25, rows[2], true),
-      c('material', mx, ys[3], mw * 0.5, rows[3]),
-      c('finish', mx + mw * 0.5, ys[3], mw * 0.5, rows[3]),
-      c('drawn_by', mx, ys[4], mw * 0.36, rows[4]),
-      c('checked_by', mx + mw * 0.36, ys[4], mw * 0.36, rows[4]),
-      c('date', mx + mw * 0.72, ys[4], mw * 0.28, rows[4]),
-      c('scale', mx, ys[5], mw * 0.25, rows[5]),
-      c('weight', mx + mw * 0.25, ys[5], mw * 0.27, rows[5]),
-      c('size', mx + mw * 0.52, ys[5], mw * 0.18, rows[5]),
-      c('sheet_no', mx + mw * 0.70, ys[5], mw * 0.30, rows[5]),
-    ],
+    rows, H: total(rows.map((r) => r.h)) || total(t.rows),
+    blocks: [...(t.off.notes ? [] : ['notesW']), ...(t.off.tolerances ? [] : ['tolW']), ...(rows.length ? ['mainW'] : [])],
+  };
+}
+
+/** Rectangles (sheet mm) of each title block cell. k = overall size as drawn, s = how much a cell's text is scaled. */
+export function titleBlockCells(doc) {
+  const sh = sheetSize(doc), t = tbOf(doc), on = tbShown(t);
+  const x1 = sh.w - BORDER, y1 = sh.h - BORDER;
+  const w = (b) => (on.blocks.includes(b) ? t[b] : 0);
+  const notesH = w('notesW') ? t.notesH || on.H : 0, bodyW = w('tolW') + w('mainW');
+  // never bigger than the sheet
+  const k = Math.min(t.scale, (sh.w - 2 * BORDER) / ((bodyW + w('notesW')) || 1), (sh.h - 2 * BORDER) / Math.max(on.H, notesH));
+  const W = bodyW * k, H = bodyW ? on.H * k : 0, x0 = x1 - W, y0 = y1 - H;
+  const cells = [];
+  let y = y0;
+  on.rows.forEach((r, n) => {
+    let x = x1 - t.mainW * k;
+    r.boxes.forEach((b, m) => {
+      cells.push({
+        key: b.key, x, y, w: b.w * k, h: r.h * k, big: r.i < 3, s: k * Math.min(1, r.h / TB_STANDARD.rows[r.i]),
+        row: n, col: m, last: m === r.boxes.length - 1, bottom: n === on.rows.length - 1,
+      });
+      x += b.w * k;
+    });
+    y += r.h * k;
+  });
+  const notes = notesH ? { x: x0 - t.notesW * k, y: y1 - notesH * k, w: t.notesW * k, h: notesH * k, text: t.notesText * k } : null;
+  const top = Math.min(y0, notes ? notes.y : y0), left = notes ? notes.x : x0;
+  return {
+    k,
+    outer: { x: x0, y: y0, w: W, h: H },
+    tol: w('tolW') ? { x: x0, y: y0, w: t.tolW * k, h: H } : null,
+    notes,
+    all: { x: left, y: top, w: x1 - left, h: y1 - top },
+    cells,
   };
 }

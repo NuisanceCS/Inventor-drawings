@@ -1,5 +1,5 @@
 // Right-hand properties panel, Settings and Help dialogs.
-import { V, SHEETS, sheetSize, SHEET_MIN, SCALES, TB_FIELDS, scaleLabel, esc, api, rotAxis, frame, circlePoints, concentric, textSizeOut, textSizeIn, pageOf, PAGE_FIELDS, fmtLength, uid } from './util.js';
+import { V, SHEETS, sheetSize, SHEET_MIN, SCALES, TB_FIELDS, scaleLabel, esc, api, rotAxis, frame, circlePoints, concentric, textSizeOut, textSizeIn, pageOf, PAGE_FIELDS, fmtLength, uid, tbOf, titleBlockCells, TB_STANDARD } from './util.js';
 import { app, commit, viewById, annoById, select, toast, fetchProjection, busy, renderAll, updateModelFromSource, fit, locked, showPage, carryNotes } from './core.js';
 import { dimValue, titleValue } from './render.js';
 import { deleteSelection, activate } from './tools.js';
@@ -85,6 +85,12 @@ function modelsSection() {
     <div class="btns">${add}${/\.sdrw$/i.test(app.path || '') ? '<button data-act="versions" title="Open this drawing the way it was before">Earlier versions…</button>' : ''}</div>`);
 }
 
+/** A title block field with a tick that shows or hides its box. */
+const tbRow = (d, k, label, ctrl) => {
+  const on = !tbOf(d).off[k];
+  return `<div class="row tb-row${on ? '' : ' off'}"><label title="Show this box on the drawing"><input type="checkbox" data-k="tbon.${k}" ${on ? 'checked' : ''}> ${label}</label>${ctrl}</div>`;
+};
+
 function sheetPanel() {
   const d = app.doc;
   const f = d.fmt;
@@ -92,7 +98,7 @@ function sheetPanel() {
   const pg = pageOf(d), num = d.pages.indexOf(pg) + 1, many = d.pages.length > 1;
   const tb = Object.entries(TB_FIELDS).map(([k, label]) => {
     const auto = ['scale', 'size', 'date', 'sheet_no'].includes(k) ? titleValue(d, k) : '';
-    return row(label, text(`title.${k}`, (PAGE_FIELDS.includes(k) ? pg.title?.[k] : t[k]) || '', auto ? `${auto} (automatic)` : ''));
+    return tbRow(d, k, label, text(`title.${k}`, (PAGE_FIELDS.includes(k) ? pg.title?.[k] : t[k]) || '', auto ? `${auto} (automatic)` : ''));
   }).join('');
   const inch = d.units === 'in';
   return `<div class="p-title">Sheet &amp; title block</div>
@@ -121,10 +127,21 @@ function sheetPanel() {
     ${many ? `<div class="btns">${num > 1 ? '<button data-act="page-up">Move sheet earlier</button>' : ''}${num < d.pages.length ? '<button data-act="page-down">Move sheet later</button>' : ''}<button class="danger" data-act="page-delete">Delete this sheet</button></div>
     <p class="help-text">Units, projection, text height and the title block are shared by all sheets; size, scale and sheet number are this sheet\'s own.</p>` : ''}
   `)}
-  ${sec('Title block', tb + symbolBar('title.title'))}
-  ${sec('Tolerance block', (inch
+  ${sec('Title block', '<p class="help-text">Untick a box to take it off the drawing.</p>' + tb + symbolBar('title.title'))}
+  ${sec('Tolerance block', check('tbon.tolerances', 'Show the tolerance box', !tbOf(d).off.tolerances) + (inch
     ? row('.XX', text('title.tol_2', t.tol_2 || '')) + row('.XXX', text('title.tol_3', t.tol_3 || '')) + row('Angles', text('title.tol_ang', t.tol_ang || ''))
     : row('X.X', text('title.tol_1_mm', t.tol_1_mm || '')) + row('X.XX', text('title.tol_2_mm', t.tol_2_mm || '')) + row('Angles', text('title.tol_ang', t.tol_ang || ''))) + symbolBar('title.tol_ang'))}
+  ${sec('Notes box', `
+    ${check('tbon.notes', 'Show the notes box beside the title block', !tbOf(d).off.notes)}
+    ${!tbOf(d).off.notes ? `<textarea rows="5" data-k="title.notes" placeholder="e.g. BREAK ALL SHARP EDGES">${esc(t.notes || '')}</textarea>
+    ${symbolBar('title.notes')}
+    ${row('Text height', sizeInput('tb.notesText', tbOf(d).notesText))}` : ''}`)}
+  ${sec('Title block layout', `
+    <p class="help-text">Click a box on the sheet, then drag its corners or edges. Drag the round handle at the top left to resize the whole thing.</p>
+    <div class="row"><label>Overall size</label><input type="range" min="30" max="200" step="1" data-k="tb.scale" value="${Math.round(titleBlockCells(d).k * 100)}"><span class="tb-percent">${Math.round(titleBlockCells(d).k * 100)}%</span></div>
+    <div class="btns"><button data-act="tb-keep" title="New drawings start with these box sizes and the same boxes turned on or off">Use this layout for new drawings</button>
+    ${app.settings.tb ? '<button data-act="tb-mine" title="Give this drawing the box sizes and the boxes you saved for new drawings">Use my saved layout here</button>' : ''}
+    <button data-act="tb-standard" title="Put every box in this drawing back to the size the app came with">Back to standard sizes</button></div>`)}
   ${sec('', `<div class="btns"><button data-act="save-tb-defaults" title="Company, drawn by, checked by, finish and tolerances fill in automatically on new drawings">Save as my defaults</button></div>`)}`;
 }
 
@@ -205,6 +222,8 @@ function annoPanel(a) {
       ${symbolBar('dim.suffix')}
       ${a.kind === 'linear' ? check('dim.dia', 'Show as diameter (Ø), e.g. a shaft seen from the side', a.dia) : ''}
       ${a.circ && !concentric(a.circ) ? row('Measure', opts('dim.span', [['center', 'Between centers'], ['near', 'Closest edges'], ['far', 'Farthest edges']], a.span)) : ''}
+      ${a.kind === 'linear' ? row('Length', `<input type="number" step="any" min="0" data-k="dim.length" value="${+toU(val).toFixed(6)}"> ${u}`) + row('Measured from', opts('dim.from', [['1', 'The end clicked first'], ['2', 'The end clicked second']], a.from || '1')) : ''}
+      ${a.kind === 'linear' ? '<p class="help-text">Type a length to move the other end there, e.g. to mark 4 in from an edge. The part is not changed.</p>' : ''}
       ${a.kind === 'linear' && a.orient !== 'n' ? row('Direction', opts('dim.orient', [['h', 'Horizontal'], ['v', 'Vertical'], ['a', 'Aligned to points']], a.orient)) : ''}
       ${a.kind === 'radial' ? row('Type', opts('dim.mode', [['dia', 'Diameter (Ø)'], ['rad', 'Radius (R)']], a.mode)) + (a.mode === 'dia' ? check('dim.through', 'Line through center', a.through) : '') : ''}
       ${row('Decimals', opts('dim.prec', prec, a.prec ?? ''))}
@@ -238,6 +257,21 @@ function annoPanel(a) {
 }
 
 // ------------------------------------------------------------------ edits
+/** Move one end of a linear dimension so it measures len (mm). The other end, the one it is measured from, stays. */
+function setLength(a, len) {
+  if (!(len > 0)) return false;
+  const [k0, k1] = a.from === '2' ? ['p2', 'p1'] : ['p1', 'p2'];
+  const p = a[k0], q = a[k1], d = [q[0] - p[0], q[1] - p[1]];
+  const u = a.orient === 'h' ? [Math.sign(d[0]) || 1, 0] : a.orient === 'v' ? [0, Math.sign(d[1]) || 1]
+    : a.orient === 'n' ? V.mul(a.dir, Math.sign(V.dot(d, a.dir)) || 1) : V.len(d) > 1e-9 ? V.norm(d) : [1, 0];
+  const along = V.dot(d, u); // only the measured direction changes; the end stays as far to the side as it was
+  a[k1] = V.add(q, V.mul(u, len - along));
+  a.corners = a.corners?.filter((c) => V.dist(c.p, q) > 1e-6);
+  if (!a.corners?.length) delete a.corners;
+  delete a.circ; delete a.span; // no longer between two circles
+  return true;
+}
+
 function setScaleTree(v, s) {
   v.scale = s;
   for (const c of app.doc.views) if (c.parent === v.id && c.kind !== 'detail' && c.page === v.page) setScaleTree(c, s);
@@ -305,6 +339,12 @@ async function onChange(ev) {
   if (grp === 'doc') doc[key] = key === 'textHeight' ? (+val > 0 ? textSizeIn(val, doc.units) : doc.textHeight) : val;
   else if (grp === 'fmt') doc.fmt[key] = typeof val === 'boolean' ? val : +val;
   else if (grp === 'title') (PAGE_FIELDS.includes(key) ? (pageOf(doc).title ??= {}) : doc.title)[key] = val;
+  else if (grp === 'tbon') {
+    const tb = structuredClone(tbOf(doc));
+    if (val) delete tb.off[key]; else tb.off[key] = true;
+    doc.tb = tb;
+  }
+  else if (grp === 'tb') doc.tb = { ...structuredClone(tbOf(doc)), [key]: key === 'scale' ? val / 100 : key === 'notesText' ? (+val > 0 ? textSizeIn(val, doc.units) : tbOf(doc).notesText) : val };
   else if (grp === 'sheet') {
     const mm = (+val || 0) * (doc.units === 'in' ? 25.4 : 1);
     if (!(mm > 0)) return;
@@ -324,6 +364,7 @@ async function onChange(ev) {
   } else if (grp === 'dim') {
     const a = annoById(s.id);
     if (key === 'prec') a.prec = val === '' ? null : +val;
+    else if (key === 'length') { if (!setLength(a, (+val || 0) * (doc.units === 'in' ? 25.4 : 1))) return renderPanel(); }
     else a[key] = val;
     if (a.circ && (key === 'span' || key === 'orient')) Object.assign(a, circlePoints(a.circ, a.span, a.orient));
   } else if (grp === 'tol') {
@@ -454,6 +495,16 @@ async function onClick(ev) {
       commit();
     } catch (e) { toast(e.message, true); } finally { busy(false); }
   }
+  if (act === 'tb-mine' || act === 'tb-standard') {
+    const to = act === 'tb-mine' ? app.settings.tb : { ...TB_STANDARD, off: tbOf(app.doc).off };
+    app.doc.tb = structuredClone(to);
+    return commit();
+  }
+  if (act === 'tb-keep') {
+    app.settings = await api('/api/settings', { tb: tbOf(app.doc) });
+    toast('Saved. New drawings start with this layout. In an older drawing, "Use my saved layout here" does the same.');
+    renderPanel();
+  }
   if (act === 'save-tb-defaults') {
     const keys = ['company', 'drawn_by', 'checked_by', 'finish', 'tol_2', 'tol_3', 'tol_1_mm', 'tol_2_mm', 'tol_ang'];
     const title = { ...(app.settings.title || {}) };
@@ -469,7 +520,14 @@ export function setupPanel() {
   panel().addEventListener('change', onChange);
   panel().addEventListener('click', onClick);
   panel().addEventListener('input', (e) => { // notes update on the sheet as you type; leaving the field records the change
-    if (e.target.dataset.k !== 'note.text' || !annoById(app.sel?.id)) return;
+    const live = e.target.dataset.k;
+    if (live === 'title.notes') { app.doc.title.notes = e.target.value; renderAll(); }
+    if (live === 'tb.scale') {
+      app.doc.tb = { ...structuredClone(tbOf(app.doc)), scale: e.target.value / 100 };
+      e.target.nextElementSibling.textContent = `${Math.round(titleBlockCells(app.doc).k * 100)}%`;
+      renderAll();
+    }
+    if (live !== 'note.text' || !annoById(app.sel?.id)) return;
     annoById(app.sel.id).text = e.target.value;
     renderAll();
   });
@@ -559,11 +617,14 @@ export function openHelp() {
       <tr><td><b>Start a drawing</b></td><td>Open model (top left) → pick an angle in 3D → click to place it → move the mouse beside it and click to add lined-up views.</td></tr>
       <tr><td><b>Switch inches / mm</b></td><td>The <b>in | mm</b> switch at the top. Every dimension and the title block update at once.</td></tr>
       <tr><td><b>Edit the title block</b></td><td>Click any box in the title block (bottom right). Its field opens in the panel on the right. "Save as my defaults" fills them in automatically next time.</td></tr>
+      <tr><td><b>Resize the title block</b></td><td>Click a box in it, then drag a corner or edge. The round handle at the top left makes the whole thing bigger or smaller. Untick a box on the right to take it off. "Use this layout for new drawings" makes it your default.</td></tr>
+      <tr><td><b>Notes box</b></td><td>Beside the title block: click it and type on the right. In older drawings, tick "Show the notes box" first.</td></tr>
       <tr><td><b>See inside (section)</b></td><td>Section view → click through the part (near the center it snaps to the exact center line, shown in green) → click a 2nd point for direction → move to the side to look from → click.</td></tr>
       <tr><td><b>Any angle</b></td><td>New view → spin the model or use the step buttons → Place. To change an existing view: select it → "Change angle in 3D…" or ⟲/⟳ 90°.</td></tr>
       <tr><td><b>Shaded view</b></td><td>Select the view → tick Shaded. New lined-up and detail views copy it; section views start without it. Included in PDF and SVG, not DXF.</td></tr>
       <tr><td><b>Hidden / tangent lines</b></td><td>Select the view → tick or untick in the panel. They're only shown when you ask for them.</td></tr>
       <tr><td><b>Dimension</b></td><td>Dimension tool → click a line, circle, arc, or two things → click empty space to place. While placing: ${K('H')} ${K('V')} ${K('A')} direction, ${K('D')} diameter.</td></tr>
+      <tr><td><b>A set length</b></td><td>e.g. 4 in from an edge: dimension from that point toward anything in that direction, then type 4 in <b>Length</b> on the right. The other end moves there; the part doesn't change. "Text under dimension" adds a word like POLISH.</td></tr>
       <tr><td><b>Rounded corners</b></td><td>To measure to the sharp corner from before it was rounded, point the Dimension tool at the rounding until a green X appears, then click. Zoom in if the rounding is small. ${K('S')} switches between that corner and the radius.</td></tr>
       <tr><td><b>Shaft diameter from the side</b></td><td>Dimension the two outside lines, then press ${K('D')} (or tick "Show as diameter").</td></tr>
       <tr><td><b>Tolerance</b></td><td>Select the dimension → Tolerance in the panel.</td></tr>
@@ -584,7 +645,7 @@ export function openHelp() {
       <tr><td><b>Several drawings</b></td><td>Each open drawing has a tab at the bottom. + starts a new one, × closes it.</td></tr>
       <tr><td><b>Threads you didn't model</b></td><td>Thread note → click the edge or hole → place → pick the thread. Or select a dimension → "Thread callout…" to put it right under the number.</td></tr>
       <tr><td><b>Move a view label</b></td><td>Drag the "SECTION A-A" text. Select the view → "Put label back" to reset.</td></tr>
-      <tr><td><b>Print / send</b></td><td>Export → PDF. DXF gives lines and text for CAD/CAM.</td></tr>
+      <tr><td><b>Print / send</b></td><td>Export → PDF. The folder it went to opens, unless it is open already. "PDF of every open drawing" makes one for each tab in a folder you pick, named like the tab. Drag the tabs at the bottom to change their order. DXF gives lines and text for CAD/CAM.</td></tr>
     </table>
     <h4 style="margin-top:16px">Shortcuts</h4>
     <table class="help-table">

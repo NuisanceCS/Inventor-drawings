@@ -64,6 +64,8 @@ def file_dialog(kind: str, initial: str | None = None, default_name: str | None 
             p = filedialog.asksaveasfilename(title="Export PDF", defaultextension=".pdf",
                                              initialfile=default_name or "drawing.pdf",
                                              filetypes=[("PDF", "*.pdf")], **opts)
+        elif kind == "pdf_folder":
+            p = filedialog.askdirectory(title="Put the PDFs of every open drawing in…", mustexist=True, **opts)
         elif kind == "svg":
             p = filedialog.asksaveasfilename(title="Export SVG", defaultextension=".svg",
                                              initialfile=default_name or "drawing.svg",
@@ -81,6 +83,102 @@ def file_dialog(kind: str, initial: str | None = None, default_name: str | None 
     t.start()
     t.join()
     return result.get("path")
+
+
+def open_folders() -> list[str]:
+    """Folders showing in File Explorer windows and tabs right now."""
+    import pythoncom
+    import win32com.client
+
+    found = []
+    pythoncom.CoInitialize()
+    try:
+        for w in win32com.client.Dispatch("Shell.Application").Windows():
+            try:
+                p = w.Document.Folder.Self.Path
+            except Exception:  # not a folder window, or it is just closing
+                continue
+            if os.path.isdir(p):
+                found.append(p)
+        w = None
+        return found
+    finally:
+        pythoncom.CoUninitialize()
+
+
+def where_drawings_are() -> list[Path]:
+    """Folders a drawing is likely to come from: open in File Explorer first, then the usual places."""
+    try:
+        first = [Path(p) for p in open_folders()]
+    except Exception:
+        traceback.print_exc()
+        first = []
+    s = load_settings()
+    home = Path.home()
+    places = [Path(s["last_dir"])] if s.get("last_dir") else []
+    places += [Path(p).parent for p in s.get("recent", [])]
+    try:
+        places += [Path(p).parent for p in json.loads((DATA / "open.json").read_text(encoding="utf-8"))["files"]]
+    except (OSError, ValueError, KeyError):
+        pass
+    places += [home / "Desktop", home / "Documents", home / "Downloads", home / "OneDrive" / "Desktop", home / "OneDrive" / "Documents"]
+    out, seen = [], set()
+    for p in first + places + [c for p in places if p.is_dir() for c in p.iterdir() if c.is_dir()]:
+        key = os.path.normcase(str(p))
+        if key not in seen and p.is_dir():
+            seen.add(key)
+            out.append(p)
+    return out
+
+
+def find_drawing(name: str, content: bytes | None = None) -> str | None:
+    """The file a dropped drawing came from: same name and, when given, the same contents. None if it isn't
+    found, or if more than one file could be it."""
+    import hashlib
+    want = hashlib.sha1(content).digest() if content is not None else None
+    hits = []
+    for folder in where_drawings_are():
+        f = folder / name
+        try:
+            if not f.is_file() or (want and (f.stat().st_size != len(content) or hashlib.sha1(f.read_bytes()).digest() != want)):
+                continue
+        except OSError:
+            continue
+        if not any(os.path.samefile(f, h) for h in hits):
+            hits.append(f)
+    return str(hits[0]) if len(hits) == 1 else None
+
+
+def folder_is_open(folder: str) -> bool:
+    """Is this folder already showing in a File Explorer window or tab?"""
+    import pythoncom
+    import win32com.client
+
+    want = os.path.normcase(os.path.realpath(folder))
+    pythoncom.CoInitialize()
+    try:
+        for w in win32com.client.Dispatch("Shell.Application").Windows():
+            try:
+                shown = w.Document.Folder.Self.Path
+            except Exception:  # not a folder window, or it is just closing
+                continue
+            if os.path.isdir(shown) and os.path.normcase(os.path.realpath(shown)) == want:
+                return True
+        return False
+    finally:
+        w = None
+        pythoncom.CoUninitialize()
+
+
+def show_in_folder(path: str) -> None:
+    """Open the folder a file is in, with the file selected. A folder that is already open is left as it is."""
+    path = os.path.normpath(path)
+    try:
+        if folder_is_open(os.path.dirname(path)):
+            return
+    except Exception:
+        traceback.print_exc()
+    subprocess.Popen(["explorer", "/select,", path])
 
 
 # ---------------------------------------------------------------- settings
@@ -196,6 +294,10 @@ def api(path: str, body: dict, query: dict):
             save_settings(s)
         return load_settings()
 
+    if path == "/api/open_files":
+        (DATA / "open.json").write_text(json.dumps(body, indent=1), encoding="utf-8")
+        return {"ok": True}
+
     if path == "/api/handoff":
         return {"taken": hand_off(body["path"])}
 
@@ -206,7 +308,9 @@ def api(path: str, body: dict, query: dict):
 
     if path == "/api/browse":
         s = load_settings()
-        p = file_dialog(body.get("kind", "model"), body.get("initial") or s.get("last_dir"), body.get("name"))
+        kind = body.get("kind", "model")
+        start = body.get("initial") or (kind in ("pdf", "pdf_folder") and s.get("pdf_dir")) or s.get("last_dir")
+        p = file_dialog(kind, start, body.get("name"))
         return {"path": p}
 
     if path == "/api/open":
@@ -275,12 +379,27 @@ def api(path: str, body: dict, query: dict):
         return drawing_file.load(body["path"])
 
     if path == "/api/load_dropped":
-        return drawing_file.load_bytes(body["name"], base64.b64decode(body["data"]))
+        content = base64.b64decode(body["data"])
+        found = find_drawing(body["name"], content) if body["name"].lower().endswith(".sdrw") else None
+        if found:  # it is a file on this computer: open that, so saving goes back into it
+            return {**drawing_file.load(found), "path": found}
+        return drawing_file.load_bytes(body["name"], content)
+
+    if path == "/api/find_drawing":
+        found = find_drawing(body["name"])
+        return {"folder": str(Path(found).parent) if found else None}
 
     if path == "/api/export_pdf":
-        svgs_to_pdf(body["pages"], body["path"])
-        if body.get("open"):
-            os.startfile(body["path"])
+        try:
+            svgs_to_pdf(body["pages"], body["path"])
+        except PermissionError:
+            raise RuntimeError(f"{Path(body['path']).name} couldn't be replaced. Is it open in a PDF viewer? Close it there and try again.")
+        s = load_settings()
+        if s.get("pdf_dir") != str(Path(body["path"]).parent):  # the next PDF starts in the same folder
+            s["pdf_dir"] = str(Path(body["path"]).parent)
+            save_settings(s)
+        if body.get("show"):
+            show_in_folder(body["path"])
         return {"ok": True}
 
     if path == "/api/export_text":

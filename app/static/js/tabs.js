@@ -38,8 +38,28 @@ export function setupTabs(onClose) {
     const p = at(e.target);
     if (e.button === 1) p.act = p.t ? 'close' : '';
     finishEditing();
-    if (p.act === 'show') run(p); else press = p;
+    if (p.act === 'show') { run(p); if (e.button === 0) drag = { t: p.t, x: e.clientX, on: false }; } else press = p;
   });
+  // Drag a tab along the bar to change the order.
+  let drag = null;
+  window.addEventListener('pointermove', (e) => {
+    if (!drag || !(e.buttons & 1)) { drag = null; return; }
+    if (!drag.on && Math.abs(e.clientX - drag.x) < 6) return;
+    drag.on = true;
+    document.body.classList.add('tab-dragging');
+    const list = bar.querySelector('.tab-list'), r = list.getBoundingClientRect();
+    if (e.clientX < r.left + 30) list.scrollLeft -= 12; else if (e.clientX > r.right - 30) list.scrollLeft += 12;
+    const els = [...list.querySelectorAll('.tab')];
+    let to = els.findIndex((el) => { const b = el.getBoundingClientRect(); return e.clientX < b.left + b.width / 2; });
+    if (to < 0) to = els.length;
+    const from = app.tabs.indexOf(drag.t);
+    if (to > from) to--; // the tab itself leaves its old place first
+    if (to === from || from < 0) return;
+    app.tabs.splice(from, 1);
+    app.tabs.splice(to, 0, drag.t);
+    renderTabs();
+  });
+  window.addEventListener('pointerup', () => { drag = null; document.body.classList.remove('tab-dragging'); });
   window.addEventListener('pointerup', (e) => {
     const p = press, q = at(document.elementFromPoint(e.clientX, e.clientY));
     press = null;
